@@ -4,6 +4,7 @@
 //! Signal sampling and historical strategy simulations should use this shared path
 //! so exchange parsing and book reconstruction stay consistent.
 
+mod based;
 mod binance;
 mod bitget;
 mod bybit;
@@ -27,6 +28,12 @@ pub(crate) mod segments;
 mod size_rules;
 mod upbit;
 
+/// For the Based recorder's replay-seeding test.
+#[cfg(test)]
+pub(crate) use based::load_test_packets as load_based_test_packets;
+/// For the Based recorder's own round-trip test.
+#[cfg(test)]
+pub(crate) use based::replay_archive_file as replay_based_archive_file;
 /// For the Binance recorder's replay-seeding test.
 #[cfg(test)]
 pub(crate) use binance::load_test_packets as load_binance_test_packets;
@@ -52,6 +59,7 @@ use monte_feed::BlockchainAttrs;
 #[cfg(feature = "profiling")]
 use monte_signals::TimedCounter;
 use anyhow::{Result, anyhow, bail};
+use based::BasedHistoricalSource;
 use binance::BinanceHistoricalSource;
 use bitget::BitgetHistoricalSource;
 use bybit::BybitHistoricalSource;
@@ -671,6 +679,16 @@ impl HistoricalMarketDataReader {
                     profile.as_deref_mut(),
                 ),
             "BYBIT" => BybitHistoricalSource.load_packets(
+                &self.market_data_root,
+                instrument,
+                start_ns,
+                end_ns,
+                require_end_coverage,
+                continuation.as_deref_mut(),
+                #[cfg(feature = "profiling")]
+                profile.as_deref_mut(),
+            ),
+            "BASED" => BasedHistoricalSource.load_packets(
                 &self.market_data_root,
                 instrument,
                 start_ns,
