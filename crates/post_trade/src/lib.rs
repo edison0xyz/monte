@@ -71,6 +71,18 @@ pub enum ActionType {
     Modify,
 }
 
+impl ActionType {
+    /// Returns `(submits, cancels)` represented by this action.
+    /// A modify cancels its parent and submits a new order.
+    pub const fn submit_and_cancel_counts(self) -> (usize, usize) {
+        match self {
+            Self::Submit | Self::IocSubmit => (1, 0),
+            Self::Cancel => (0, 1),
+            Self::Modify => (1, 1),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActionTriggerType {
@@ -569,6 +581,14 @@ mod tests {
     use monte_core::{BookLevel, VenueOrderId};
     use monte_execution::OrderManager;
     use monte_signals::SignalValue;
+
+    #[test]
+    fn action_type_submit_and_cancel_counts() {
+        assert_eq!(ActionType::Submit.submit_and_cancel_counts(), (1, 0));
+        assert_eq!(ActionType::IocSubmit.submit_and_cancel_counts(), (1, 0));
+        assert_eq!(ActionType::Cancel.submit_and_cancel_counts(), (0, 1));
+        assert_eq!(ActionType::Modify.submit_and_cancel_counts(), (1, 1));
+    }
 
     #[test]
     fn action_record_captures_submit_request_context() {
