@@ -866,7 +866,7 @@ pub(crate) fn classify_reject(code: i64, msg: &str, is_cancel: bool) -> RejectRe
             }
         }
         -4001 | -4002 | -4014 | -4024 => RejectReason::InvalidPrice(detail),
-        -4003 | -4004 | -4005 => RejectReason::InvalidSize(detail),
+        -4005..=-4003 => RejectReason::InvalidSize(detail),
         -4164 => RejectReason::BelowMinimumValue(detail),
         -1013 => {
             let lower = msg.to_ascii_lowercase();
