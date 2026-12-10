@@ -21,7 +21,7 @@ adapter.
 | [Crystal](crystal.md) | Monad | Spot |
 | [Hyperliquid](hyperliquid.md) | Hyperliquid | Perpetual |
 | [Lighter](lighter.md) | Lighter | Perpetual |
-| [Based](based.md) | Zero (ATLAS) | Spot, perpetual |
+| [Based (Atlas)](based.md) | Zero | Spot, perpetual |
 | [Kraken](kraken.md) | Off-chain | Spot |
 | [OKX](okx.md) | Off-chain | Spot, perpetual |
 | [Binance](binance.md) | Off-chain | Spot, perpetual |
@@ -32,7 +32,7 @@ adapter.
 
 ## Comparison
 
-|  | Kuru2 | Perpl | HelloTrade | Crystal | Hyperliquid | Lighter | Based | Kraken | OKX | Binance | Bybit | Coinbase | Univ3 / Univ4 |
+|  | Kuru2 | Perpl | HelloTrade | Crystal | Hyperliquid | Lighter | Based (Atlas) | Kraken | OKX | Binance | Bybit | Coinbase | Univ3 / Univ4 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Product | Spot | Perpetual | Perpetual (cross margin) | Spot | Perpetual, main dex (cross margin) | Perpetual (the account's margin mode) | Perpetual (USD-M on Atlas, one-way mode; spot wired) | Spot | Spot (`cash`) or linear perpetual (`cross`, `net_mode`) | Spot and USD-M perpetual (One-way mode) | Spot (`isLeverage: 0`) and linear perpetual (cross margin, one-way) | Spot | Spot CLMM (IOC swaps + single-sided LP range orders) |
 | Order entry | Kuru Relay: signed intents over a websocket, one `kuru2-relay-<n>` thread and socket per trading key (`order_entry` `direct`: the strategy key sends its own transactions) | On chain, `perpl-oe` thread (shares `evm/live.rs` transport code with Crystal); `order_entry` `forwarded`: Perpl's API submits and pays gas | EIP-712 signed, websocket, `hellotrade-oe` thread | On chain, `crystal-oe` thread | Signed L1 actions, websocket, `hyperliquid-oe` thread | Signed transactions (Schnorr, ECgFp5) over REST, one batch in flight, `lighter-oe` thread | HMAC-SHA256 or Ed25519 signed REST + listenKey user data stream, `based-oe` thread | Authenticated WS v2 (`ws-auth.kraken.com/v2`), REST v0 HMAC-SHA512 for token/recovery, `kraken-oe` thread | Private websocket (`batch-orders`, `batch-amend-orders`, `batch-cancel-orders`), `okx-oe` thread | HMAC-SHA256 or Ed25519 signed WebSocket API (+ USD-M listenKey user stream), `binance-oe` thread | Authenticated V5 Trade WS + Private WS (HMAC-SHA256), `bybit-oe` thread | CDP JWT (Ed25519 or ES256) over REST + `user` websocket, `coinbase-oe` thread | On chain via `MonteClmmExecutor`, `univ3-oe` / `univ4-oe` thread (`evm/live.rs`) |
