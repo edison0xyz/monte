@@ -11,8 +11,14 @@
 //! `P`: spot `BTCUSDT` is `BASED.BTCUSDT`, the perpetual `BASED.BTCUSDTP`.
 //! A symbol must be uppercase ASCII letters and digits.
 
+mod live;
+#[cfg(test)]
+mod order_entry_tests;
+mod orders;
 pub(crate) mod signing;
 pub(crate) mod units;
+
+pub use live::{BasedLiveConfig, connect_based_live_venue};
 
 use crate::market_rest::{get_json, is_symbol};
 use serde::{Deserialize, Serialize};
@@ -332,7 +338,6 @@ pub(crate) fn resolve_trading_symbol(
 }
 
 /// Parse total (`free + locked`) balance for `asset` from a Spot `/api/v3/account` response.
-#[allow(dead_code)]
 pub(crate) fn parse_spot_asset_total(account: &serde_json::Value, asset: &str) -> Result<f64, String> {
     let balances = account["balances"]
         .as_array()
@@ -355,7 +360,6 @@ pub(crate) fn parse_spot_asset_total(account: &serde_json::Value, asset: &str) -
 
 /// Parse `positionAmt` (`positionSide == "BOTH"`) for `symbol` from a Based
 /// `/fapi/v2/account` response.
-#[allow(dead_code)]
 pub(crate) fn parse_perp_position_amt<'a>(
     account: &'a serde_json::Value,
     symbol: &str,

@@ -9,7 +9,6 @@ use monte_execution::RejectReason;
 
 /// How Based quantizes prices and quantities on one symbol.
 #[derive(Clone, Debug)]
-#[allow(dead_code)]
 pub(crate) struct OrderUnits {
     price_decimals: u32,
     tick_units: u64,
@@ -21,7 +20,6 @@ pub(crate) struct OrderUnits {
     min_notional: f64,
 }
 
-#[allow(dead_code)]
 impl OrderUnits {
     pub(crate) fn from_definition(definition: &MarketDefinition) -> Result<Self, String> {
         let (price_decimals, tick_units, tick_size) = parse_decimal_step(&definition.tick_size)

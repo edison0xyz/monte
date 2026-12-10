@@ -4,7 +4,6 @@
 //! so we reuse [`crate::binance::signing::BinanceSigner`] directly and pin it
 //! against Based's published worked test vectors.
 
-#[allow(unused_imports)]
 pub(crate) use crate::binance::signing::BinanceSigner as BasedSigner;
 
 #[cfg(test)]
