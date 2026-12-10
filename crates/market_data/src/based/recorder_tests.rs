@@ -3,7 +3,10 @@ use super::depth_snapshot::DepthSnapshot;
 use super::diff_book::SnapshotResult;
 use super::*;
 use crate::level_events::Level;
-use crate::replay::{load_based_test_packets, replay_based_archive_file};
+use crate::replay::based::{
+    load_test_packets as load_based_test_packets,
+    replay_archive_file as replay_based_archive_file,
+};
 use monte_core::{InstrumentId, Side};
 use monte_engine::{LevelUpdate, MarketDataUpdatePayload, PublicTradeUpdate, SnapshotUpdate};
 use monte_venues::based::{Category, MarketDefinition};

@@ -1,6 +1,5 @@
 use crate::{
-    ActorConfig, ActorFields, BasedCategoryConfig, BasedVenueConfig, BinanceCategoryConfig,
-    BinanceVenueConfig, BybitCategoryConfig,
+    ActorConfig, ActorFields, BinanceCategoryConfig, BinanceVenueConfig, BybitCategoryConfig,
     BybitVenueConfig, CoinbaseVenueConfig, CrystalVenueConfig, FeedConfig, FeedSettings,
     GlobalPositionProjectorConfig, HelloTradeVenueConfig, HyperliquidVenueConfig,
     KrakenVenueConfig, KuruVenueConfig, LighterVenueConfig, LookaheadConfig, OkxVenueConfig,
@@ -1106,21 +1105,7 @@ fn validate_separate_signing_keys(
         },
         errors,
     );
-    validate_distinct_api_key_envs(
-        venues,
-        listed_venues,
-        "api_key_env",
-        |venue| match venue {
-            VenueConfig::Based(based) => Some(based.api_key_env()),
-            _ => None,
-        },
-        |paths, name| {
-            format!(
-                "{paths} all use Based API key {name}; give each Based venue its own API key and account"
-            )
-        },
-        errors,
-    );
+    crate::based::validate_distinct_based_api_keys(venues, listed_venues, errors);
     validate_distinct_api_key_envs(
         venues,
         listed_venues,
@@ -1168,7 +1153,7 @@ fn validate_separate_signing_keys(
     );
 }
 
-fn validate_distinct_api_key_envs<'a>(
+pub(crate) fn validate_distinct_api_key_envs<'a>(
     venues: &'a [VenueConfig],
     listed_venues: bool,
     field: &str,
@@ -1213,7 +1198,7 @@ pub(crate) fn validate_venue(venue: &VenueConfig, errors: &mut Vec<ValidationErr
         VenueConfig::Okx(config) => validate_okx_venue(config, errors),
         VenueConfig::Coinbase(config) => validate_coinbase_venue(config, errors),
         VenueConfig::Perpl(config) => validate_perpl_venue(config, errors),
-        VenueConfig::Based(config) => validate_based_venue(config, errors),
+        VenueConfig::Based(config) => crate::based::validate_based_venue(config, errors),
         VenueConfig::Binance(config) => validate_binance_venue(config, errors),
         VenueConfig::Bybit(config) => validate_bybit_venue(config, errors),
         VenueConfig::Univ3(config) => crate::clmm_validation::validate_univ3_venue(config, errors),
@@ -1499,81 +1484,6 @@ fn validate_okx_venue(venue: &OkxVenueConfig, errors: &mut Vec<ValidationError>)
     );
 }
 
-fn validate_based_venue(venue: &BasedVenueConfig, errors: &mut Vec<ValidationError>) {
-    validate_venue_instrument(venue.instrument.as_ref(), "BASED.", "Based", errors);
-    validate_positive_option(venue.tick_size, "venue.tick_size", errors);
-    validate_required_string_option(venue.symbol.as_deref(), "venue.symbol", errors);
-    if let Some(symbol) = venue.symbol.as_deref()
-        && (symbol.is_empty()
-            || !symbol
-                .bytes()
-                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
-    {
-        errors.push(ValidationError::new(
-            "venue.symbol",
-            "must be uppercase ASCII letters and digits, e.g. BTCUSDT",
-        ));
-    }
-
-    let inferred = venue
-        .instrument
-        .as_ref()
-        .and_then(|id| id.as_str().strip_prefix("BASED."))
-        .map(|sym| {
-            if monte_core::is_perp_symbol(sym) {
-                BasedCategoryConfig::Perp
-            } else {
-                BasedCategoryConfig::Spot
-            }
-        });
-    if let (Some(explicit), Some(inferred)) = (venue.category, inferred)
-        && explicit != inferred
-    {
-        errors.push(ValidationError::new(
-            "venue.category",
-            "does not match venue.instrument (perp instruments end in P)",
-        ));
-    }
-
-    match venue.resolved_category() {
-        Some(BasedCategoryConfig::Perp) => {
-            validate_whole_leverage(venue.leverage, errors);
-            if venue.target_base_quantity.is_some() {
-                errors.push(ValidationError::new(
-                    "venue.target_base_quantity",
-                    "only used for Based spot; perps read position from the account",
-                ));
-            }
-        }
-        Some(BasedCategoryConfig::Spot) => {
-            if venue.leverage.is_some() {
-                errors.push(ValidationError::new(
-                    "venue.leverage",
-                    "only used for Based perp, not spot",
-                ));
-            }
-        }
-        None => {}
-    }
-
-    validate_env_names(
-        &[
-            (venue.api_key_env.as_deref(), "venue.api_key_env"),
-            (venue.api_secret_env.as_deref(), "venue.api_secret_env"),
-        ],
-        errors,
-    );
-    validate_nonzero_options(
-        &[(venue.shutdown_grace_secs, "venue.shutdown_grace_secs")],
-        errors,
-    );
-    validate_order_caps(
-        venue.max_order_quantity,
-        venue.max_order_quote_notional,
-        errors,
-    );
-}
-
 fn validate_binance_venue(venue: &BinanceVenueConfig, errors: &mut Vec<ValidationError>) {
     validate_venue_instrument(venue.instrument.as_ref(), "BINANCE.", "Binance", errors);
     validate_positive_option(venue.tick_size, "venue.tick_size", errors);
@@ -1687,7 +1597,7 @@ fn validate_coinbase_venue(venue: &CoinbaseVenueConfig, errors: &mut Vec<Validat
     );
 }
 
-fn validate_whole_leverage(leverage: Option<f64>, errors: &mut Vec<ValidationError>) {
+pub(crate) fn validate_whole_leverage(leverage: Option<f64>, errors: &mut Vec<ValidationError>) {
     if let Some(leverage) = validate_positive_option(leverage, "venue.leverage", errors)
         && (leverage.fract() != 0.0 || leverage > f64::from(u32::MAX))
     {
@@ -1698,7 +1608,7 @@ fn validate_whole_leverage(leverage: Option<f64>, errors: &mut Vec<ValidationErr
     }
 }
 
-fn validate_env_names(fields: &[(Option<&str>, &str)], errors: &mut Vec<ValidationError>) {
+pub(crate) fn validate_env_names(fields: &[(Option<&str>, &str)], errors: &mut Vec<ValidationError>) {
     for &(name, field) in fields {
         if name.is_some_and(|name| !is_env_name(name)) {
             errors.push(ValidationError::new(

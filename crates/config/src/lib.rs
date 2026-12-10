@@ -5,6 +5,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 mod actor_config;
+mod based;
 mod clmm_validation;
 mod iteration_validation;
 mod trading_hours;
@@ -12,6 +13,10 @@ mod validation;
 
 pub use actor_config::{
     ActorConfig, ActorFields, AggressorConfig, IterationConfig, PriceChangeMode, QuoterConfig,
+};
+pub use based::{
+    BasedCategoryConfig, BasedNetworkConfig, BasedVenueConfig, DEFAULT_BASED_API_KEY_ENV,
+    DEFAULT_BASED_API_SECRET_ENV,
 };
 pub use trading_hours::{TradingHours, TradingHoursError, TradingHoursStatus};
 
@@ -298,11 +303,9 @@ impl<'de> Deserialize<'de> for VenueConfig {
                     .map_err(de::Error::custom)?;
                 Ok(Self::Perpl(config))
             }
-            "Based" => {
-                let config = serde_json::from_value(Value::Object(object.clone()))
-                    .map_err(de::Error::custom)?;
-                Ok(Self::Based(config))
-            }
+            "Based" => serde_json::from_value(Value::Object(object.clone()))
+                .map(Self::Based)
+                .map_err(de::Error::custom),
             "Binance" => {
                 let config = serde_json::from_value(Value::Object(object.clone()))
                     .map_err(de::Error::custom)?;
@@ -565,10 +568,7 @@ impl VenueConfig {
     }
 
     pub fn as_based(&self) -> Option<&BasedVenueConfig> {
-        match self {
-            Self::Based(config) => Some(config),
-            _ => None,
-        }
+        if let Self::Based(config) = self { Some(config) } else { None }
     }
 
     pub fn as_binance(&self) -> Option<&BinanceVenueConfig> {
@@ -1247,103 +1247,6 @@ pub enum HelloTradeNetworkConfig {
     #[default]
     Mainnet,
     Testnet,
-}
-
-/// A Based (Atlas on LayerZero's Zero chain) perpetual or spot market, traded
-/// over the Based REST API and listenKey User Data Stream (`docs.based.trade`).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BasedVenueConfig {
-    #[serde(default)]
-    pub instrument: Option<InstrumentId>,
-    /// Price tick the strategy rounds to: a whole multiple of `PRICE_FILTER.tickSize`.
-    #[serde(default)]
-    pub tick_size: Option<f64>,
-    /// `perp` (USD-M perpetual on Atlas, primary) or `spot`. Optional: inferred
-    /// from `instrument` when unset, and checked against `instrument` when set.
-    #[serde(default)]
-    pub category: Option<BasedCategoryConfig>,
-    /// Based symbol as `exchangeInfo` spells it, e.g. `BTCUSDT`. Required.
-    #[serde(default)]
-    pub symbol: Option<String>,
-    /// Perpetual only: initial leverage cap set via `POST /fapi/v1/leverage`,
-    /// a whole number such as 5 for 5x. Required for `perp`, forbidden for `spot`.
-    #[serde(default)]
-    pub leverage: Option<f64>,
-    /// Spot only: base balance the account holds when flat.
-    #[serde(default)]
-    pub target_base_quantity: Option<f64>,
-    /// Defaults to mainnet (`https://api.based.trade`).
-    #[serde(default)]
-    pub network: Option<BasedNetworkConfig>,
-    /// How long graceful shutdown waits for cancels to be confirmed.
-    #[serde(default)]
-    pub shutdown_grace_secs: Option<u64>,
-    #[serde(default)]
-    pub max_order_quantity: Option<f64>,
-    #[serde(default)]
-    pub max_order_quote_notional: Option<f64>,
-    /// Environment variable holding the Based API key; defaults to `BASED_API_KEY`.
-    #[serde(default)]
-    pub api_key_env: Option<String>,
-    /// Environment variable holding the Based API secret (HMAC-SHA256 secret or
-    /// Ed25519 PKCS#8 PEM); defaults to `BASED_API_SECRET`.
-    #[serde(default)]
-    pub api_secret_env: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BasedCategoryConfig {
-    Spot,
-    Perp,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum BasedNetworkConfig {
-    #[default]
-    Mainnet,
-    Testnet,
-}
-
-pub const DEFAULT_BASED_API_KEY_ENV: &str = "BASED_API_KEY";
-pub const DEFAULT_BASED_API_SECRET_ENV: &str = "BASED_API_SECRET";
-
-impl BasedVenueConfig {
-    /// Resolved category: explicit `category`, or inferred from `instrument`
-    /// (`BASED.BTCUSDTP` -> `Perp`, `BASED.BTCUSDT` -> `Spot`).
-    pub fn resolved_category(&self) -> Option<BasedCategoryConfig> {
-        if let Some(category) = self.category {
-            return Some(category);
-        }
-        let symbol = self
-            .instrument
-            .as_ref()?
-            .as_str()
-            .strip_prefix("BASED.")?;
-        Some(if monte_core::is_perp_symbol(symbol) {
-            BasedCategoryConfig::Perp
-        } else {
-            BasedCategoryConfig::Spot
-        })
-    }
-
-    pub fn is_perp(&self) -> bool {
-        self.resolved_category() == Some(BasedCategoryConfig::Perp)
-    }
-
-    pub fn api_key_env(&self) -> &str {
-        self.api_key_env
-            .as_deref()
-            .unwrap_or(DEFAULT_BASED_API_KEY_ENV)
-    }
-
-    pub fn api_secret_env(&self) -> &str {
-        self.api_secret_env
-            .as_deref()
-            .unwrap_or(DEFAULT_BASED_API_SECRET_ENV)
-    }
 }
 
 /// A Binance Spot or USD-M perpetual market, traded over Binance's WebSocket

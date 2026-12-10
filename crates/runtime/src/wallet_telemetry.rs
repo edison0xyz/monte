@@ -290,7 +290,7 @@ pub(crate) fn balance_reader(
             let api_key = monte_venues::strategy_key::from_env_named(v.api_key_env())?;
             let api_secret = monte_venues::strategy_key::from_env_named(v.api_secret_env())?;
             let def = monte_venues::based::fetch_definition_blocking(&rest_url, category, &symbol)?;
-            BalanceSource::Based {
+            BalanceSource::Based(monte_venues::based::BalanceConfig {
                 rest_url,
                 category,
                 symbol,
@@ -298,7 +298,7 @@ pub(crate) fn balance_reader(
                 quote: def.quote,
                 api_key,
                 api_secret,
-            }
+            })
         }
         VenueConfig::Binance(v) => {
             let category = crate::binance::binance_category(v)?;
@@ -360,7 +360,7 @@ pub(crate) fn balance_reader(
             | BalanceSource::Kraken { .. }
             | BalanceSource::Lighter { .. }
             | BalanceSource::Okx { .. }
-            | BalanceSource::Based { .. }
+            | BalanceSource::Based(_)
             | BalanceSource::Binance { .. }
             | BalanceSource::Bybit { .. }
             | BalanceSource::Coinbase { .. }

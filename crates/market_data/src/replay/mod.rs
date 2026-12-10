@@ -4,7 +4,7 @@
 //! Signal sampling and historical strategy simulations should use this shared path
 //! so exchange parsing and book reconstruction stay consistent.
 
-mod based;
+pub(crate) mod based;
 mod binance;
 mod bitget;
 mod bybit;
@@ -28,12 +28,6 @@ pub(crate) mod segments;
 mod size_rules;
 mod upbit;
 
-/// For the Based recorder's replay-seeding test.
-#[cfg(test)]
-pub(crate) use based::load_test_packets as load_based_test_packets;
-/// For the Based recorder's own round-trip test.
-#[cfg(test)]
-pub(crate) use based::replay_archive_file as replay_based_archive_file;
 /// For the Binance recorder's replay-seeding test.
 #[cfg(test)]
 pub(crate) use binance::load_test_packets as load_binance_test_packets;

@@ -296,6 +296,59 @@ pub async fn fetch_definitions(
     resolve(markets, &spot, &perp)
 }
 
+/// Balance-read configuration for a Based perpetual (`/fapi/v2/account`) or
+/// spot (`/api/v3/account`) account. Intentionally omits `Debug` so
+/// `api_secret` cannot be logged.
+#[derive(Clone)]
+pub struct BalanceConfig {
+    pub rest_url: String,
+    pub category: Category,
+    pub symbol: String,
+    pub base: String,
+    pub quote: String,
+    pub api_key: String,
+    pub api_secret: String,
+}
+
+impl BalanceConfig {
+    pub(crate) fn read(&self) -> Result<Vec<crate::wallet_balances::WalletBalance>, crate::evm::EvmError> {
+        let signer = signing::BasedSigner::new(self.api_key.clone(), self.api_secret.clone())
+            .map_err(crate::evm::EvmError::new)?;
+        let timestamp_ms = crate::worker::now_timestamp_ns() / 1_000_000;
+        let query = signer.signed_query(&[], timestamp_ms);
+        let path = match self.category {
+            Category::Spot => "/api/v3/account",
+            Category::Perp => "/fapi/v2/account",
+        };
+        let url = format!("{}{path}?{query}", self.rest_url.trim_end_matches('/'));
+        let response: serde_json::Value = reqwest::blocking::Client::builder()
+            .timeout(std::time::Duration::from_secs(5))
+            .build()
+            .and_then(|client| {
+                client
+                    .get(&url)
+                    .header("X-MBX-APIKEY", signer.api_key())
+                    .send()
+            })
+            .and_then(reqwest::blocking::Response::error_for_status)
+            .and_then(reqwest::blocking::Response::json)
+            .map_err(|e| {
+                crate::evm::EvmError::new(format!("Based balance request: {}", e.without_url()))
+            })?;
+        match self.category {
+            Category::Spot => {
+                crate::wallet_balances::binance_spot_balances(&response, &self.base, &self.quote)
+            }
+            Category::Perp => crate::wallet_balances::binance_perp_balances(
+                &response,
+                &self.symbol,
+                &self.base,
+                &self.quote,
+            ),
+        }
+    }
+}
+
 /// Build the `exchangeInfo` URL for one Based symbol.
 pub(crate) fn exchange_info_url(rest_url: &str, category: Category, symbol: &str) -> String {
     match category {
