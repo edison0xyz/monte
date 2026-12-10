@@ -10,8 +10,8 @@
 //! A venue with no fee confirmed has no default, so a simulation must give one.
 
 use crate::{
-    binance, bitget, bybit, cdc, coinbase, crystal, gate, hellotrade, hyperliquid, kraken, kucoin,
-    kuru, kuru2, lighter, okx, perpl, univ3, univ4,
+    based, binance, bitget, bybit, cdc, coinbase, crystal, gate, hellotrade, hyperliquid, kraken,
+    kucoin, kuru, kuru2, lighter, okx, perpl, univ3, univ4,
 };
 use monte_execution::FeeBps;
 
@@ -36,6 +36,10 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
     let (venue, symbol) = instrument.split_once('.')?;
     let perp = monte_core::is_perp_symbol(symbol);
     match venue {
+        // docs.based.trade/concepts/fees (U0 base tier, 2026-12): 1.5 bps maker / 4.5 bps taker
+        // on perpetuals (matches GET /fapi/v1/commissionRate). Spot is not yet live on Based API.
+        based::VENUE if perp => bps(1.5, 4.5),
+        based::VENUE => None,
         // binance.com/en/fee/schedule (VIP 0) and the USDⓈ-M FAQ, 2026-11.
         binance::VENUE if perp => bps(2.0, 5.0),
         binance::VENUE => bps(10.0, 10.0),
@@ -126,6 +130,7 @@ mod tests {
     #[test]
     fn spot_and_perps_pay_their_own_venue_s_fees() {
         for (instrument, expected) in [
+            ("BASED.BTCUSDTP", (1.5, 4.5)),
             ("BINANCE.BTCUSDT", (10.0, 10.0)),
             ("BINANCE.BTCUSDTP", (2.0, 5.0)),
             ("BINANCE.BTCGBP", (10.0, 10.0)),
@@ -169,6 +174,7 @@ mod tests {
     #[test]
     fn non_trading_and_unknown_venues_have_no_default() {
         for instrument in [
+            "BASED.BTCUSDT",
             "DB.EQUSM.AAPL",
             "NOWHERE.BTCUSD",
             "BTCUSD",

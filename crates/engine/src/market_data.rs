@@ -50,6 +50,7 @@ impl BookSnapshot {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SourceExchange {
+    Based,
     Binance,
     Bitget,
     Bybit,
@@ -102,6 +103,7 @@ impl SourceExchange {
 
     pub fn from_instrument(instrument: &InstrumentId) -> Self {
         match instrument.as_str().split_once('.') {
+            Some(("BASED", _)) => Self::Based,
             Some(("BINANCE", _)) => Self::Binance,
             Some(("BITGET", _)) => Self::Bitget,
             Some(("BYBIT", _)) => Self::Bybit,
@@ -137,7 +139,8 @@ impl SourceExchange {
             Self::Kuru | Self::Kuru2 | Self::Perpl | Self::Crystal | Self::Univ3 | Self::Univ4 => {
                 true
             }
-            Self::Binance
+            Self::Based
+            | Self::Binance
             | Self::Bitget
             | Self::Bybit
             | Self::Cdc
@@ -166,7 +169,8 @@ impl SourceExchange {
             | Self::Perpl
             | Self::Crystal
             | Self::DatabentoMbo(_) => true,
-            Self::Binance
+            Self::Based
+            | Self::Binance
             | Self::Bitget
             | Self::Bybit
             | Self::Cdc
@@ -197,7 +201,8 @@ impl SourceExchange {
     /// but `MIN_RETAINED_LEVELS` never cuts it, so it does nothing there.
     pub fn caps_book_depth(&self) -> bool {
         match self {
-            Self::Binance
+            Self::Based
+            | Self::Binance
             | Self::Bitget
             | Self::Bybit
             | Self::Cdc
@@ -253,7 +258,8 @@ impl SourceExchange {
     /// venue.
     pub fn feed_waits_for_a_snapshot(&self) -> bool {
         match self {
-            Self::Binance
+            Self::Based
+            | Self::Binance
             | Self::Bitget
             | Self::Cdc
             | Self::Gate
@@ -290,7 +296,8 @@ impl SourceExchange {
             | Self::Kraken
             | Self::Lighter
             | Self::Okx => true,
-            Self::Coinbase
+            Self::Based
+            | Self::Coinbase
             | Self::Gate
             | Self::Hyperliquid
             | Self::Kucoin

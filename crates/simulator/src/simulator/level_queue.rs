@@ -66,7 +66,8 @@ impl QueueModel {
             SourceExchange::Univ3 | SourceExchange::Univ4 => Some(Self::Clmm),
             // CDC, KuCoin, and Upbit are market-data-only until their
             // multi-hour level-queue measurements are established.
-            SourceExchange::Cdc
+            SourceExchange::Based
+            | SourceExchange::Cdc
             | SourceExchange::Kucoin
             | SourceExchange::Upbit
             | SourceExchange::DatabentoMbo(_)
