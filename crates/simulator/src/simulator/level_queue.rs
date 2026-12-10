@@ -64,8 +64,9 @@ impl QueueModel {
                 crossing_spares_canceling: true,
             })),
             SourceExchange::Univ3 | SourceExchange::Univ4 => Some(Self::Clmm),
-            // CDC, KuCoin, and Upbit are market-data-only until their
-            // multi-hour level-queue measurements are established.
+            // Based, CDC, KuCoin, and Upbit are market-data-only for simulation
+            // until multi-hour recordings with sufficient trade volume establish
+            // their level-queue book lead measurements.
             SourceExchange::Based
             | SourceExchange::Cdc
             | SourceExchange::Kucoin
