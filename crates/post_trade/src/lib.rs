@@ -603,6 +603,7 @@ mod tests {
             price: 99.98,
             quantity: 1000.0,
             post_only: false,
+            reference_price: None,
         });
         let context = context();
 
@@ -701,6 +702,7 @@ mod tests {
                 price: 98.75,
                 quantity: 500.0,
                 post_only: true,
+                reference_price: None,
             },
         });
 
