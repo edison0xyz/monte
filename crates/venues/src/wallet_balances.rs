@@ -89,6 +89,8 @@ pub enum BalanceSource {
         api_key: String,
         api_secret: String,
     },
+    /// Extended Exchange perpetual or spot sub-account (authenticated via `X-Api-Key`).
+    Extended(crate::extended::ExtendedBalanceParams),
     /// Coinbase Advanced Trade spot account (authenticated via CDP JWT).
     Coinbase {
         rest_url: String,
@@ -133,7 +135,7 @@ impl BalanceReader {
                 }
             }
             BalanceSource::Based(_) | BalanceSource::Binance { .. } | BalanceSource::Bybit { .. } => {}
-            BalanceSource::Coinbase { .. } | BalanceSource::Travix { .. } => {
+            BalanceSource::Extended(_) | BalanceSource::Coinbase { .. } | BalanceSource::Travix { .. } => {
                 if owner.trim().is_empty() {
                     return Err(EvmError::new("account identifier is empty"));
                 }
@@ -149,6 +151,9 @@ impl BalanceReader {
     }
 
     pub fn read(&self) -> Result<Vec<WalletBalance>> {
+        if let BalanceSource::Extended(params) = &self.source {
+            return crate::extended::read_extended_wallet_balances(params).map_err(EvmError::new);
+        }
         if let BalanceSource::HelloTrade { api_url, native_id } = &self.source {
             let response: Value = reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(5))
@@ -281,9 +286,11 @@ impl BalanceReader {
                     EvmError::new(format!("Binance balance request: {}", e.without_url()))
                 })?;
             return match category {
-                crate::binance::Category::Spot => binance_spot_balances(&response, base, quote),
+                crate::binance::Category::Spot => {
+                    crate::binance::spot_wallet_balances(&response, base, quote)
+                }
                 crate::binance::Category::Perp => {
-                    binance_perp_balances(&response, symbol, base, quote)
+                    crate::binance::perp_wallet_balances(&response, symbol, base, quote)
                 }
             };
         }
@@ -457,6 +464,7 @@ impl BalanceReader {
             BalanceSource::HelloTrade { .. }
             | BalanceSource::Hyperliquid { .. }
             | BalanceSource::Kraken { .. }
+            | BalanceSource::Extended(_)
             | BalanceSource::Lighter { .. }
             | BalanceSource::Okx { .. }
             | BalanceSource::Based(_)
@@ -803,56 +811,6 @@ fn parse_okx_perp_balances(
         WalletBalance {
             asset: base.to_owned(),
             amount: format!("{base_pos}"),
-            kind: "position".into(),
-        },
-    ])
-}
-
-/// A Binance Spot `/api/v3/account`: total (`free + locked`) of `base` then
-/// `quote`, both `"deposited"`.
-pub(crate) fn binance_spot_balances(response: &Value, base: &str, quote: &str) -> Result<Vec<WalletBalance>> {
-    let base_total = crate::binance::parse_spot_asset_total(response, base).map_err(EvmError::new)?;
-    let quote_total =
-        crate::binance::parse_spot_asset_total(response, quote).map_err(EvmError::new)?;
-    Ok(vec![
-        WalletBalance {
-            asset: base.to_owned(),
-            amount: base_total.to_string(),
-            kind: "deposited".into(),
-        },
-        WalletBalance {
-            asset: quote.to_owned(),
-            amount: quote_total.to_string(),
-            kind: "deposited".into(),
-        },
-    ])
-}
-
-/// A Binance USD-M Futures `/fapi/v2/account`: `totalWalletBalance` (wallet
-/// collateral excluding unrealized PnL, matching Hyperliquid and Lighter) as
-/// `"deposited collateral"`, and `symbol`'s `positionAmt` (`positionSide=BOTH`)
-/// as `"position"`.
-pub(crate) fn binance_perp_balances(
-    response: &Value,
-    symbol: &str,
-    base: &str,
-    quote: &str,
-) -> Result<Vec<WalletBalance>> {
-    let collateral = response["totalWalletBalance"]
-        .as_str()
-        .filter(|text| text.parse::<f64>().is_ok_and(f64::is_finite))
-        .ok_or_else(|| EvmError::new("Binance USD-M totalWalletBalance invalid"))?;
-    let position =
-        crate::binance::parse_perp_position_amt(response, symbol).map_err(EvmError::new)?;
-    Ok(vec![
-        WalletBalance {
-            asset: quote.to_owned(),
-            amount: collateral.to_owned(),
-            kind: "deposited collateral".into(),
-        },
-        WalletBalance {
-            asset: base.to_owned(),
-            amount: position.to_owned(),
             kind: "position".into(),
         },
     ])

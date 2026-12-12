@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 mod actor_config;
 mod based;
 mod clmm_validation;
+mod component_config;
+mod extended;
 mod iteration_validation;
 mod price_collar;
 mod signal_sampling;
@@ -20,9 +22,12 @@ pub use based::{
     BasedCategoryConfig, BasedNetworkConfig, BasedVenueConfig, DEFAULT_BASED_API_KEY_ENV,
     DEFAULT_BASED_API_SECRET_ENV,
 };
-pub use signal_sampling::{
-    FeedConfig, LookaheadConfig, SamplerConfig, SignalConfig, SignalSamplingConfig,
+pub use component_config::{
+    FeedConfig, GlobalPositionProjectorConfig, LookaheadConfig, PnlMonitorParams, SamplerConfig,
+    SignalConfig,
 };
+pub use extended::{DEFAULT_EXTENDED_API_KEY_ENV, ExtendedNetworkConfig, ExtendedVenueConfig};
+pub use signal_sampling::SignalSamplingConfig;
 pub use trading_hours::{TradingHours, TradingHoursError, TradingHoursStatus};
 
 use price_collar::validate_max_order_price_deviation_bps;
@@ -205,6 +210,7 @@ pub enum VenueConfig {
     /// defaults to the signer's own root account.
     Kuru2(KuruVenueConfig),
     Crystal(CrystalVenueConfig),
+    Extended(ExtendedVenueConfig),
     HelloTrade(HelloTradeVenueConfig),
     Hyperliquid(HyperliquidVenueConfig),
     Kraken(KrakenVenueConfig),
@@ -246,6 +252,11 @@ impl<'de> Deserialize<'de> for VenueConfig {
                 let config = serde_json::from_value(Value::Object(object.clone()))
                     .map_err(de::Error::custom)?;
                 Ok(Self::Crystal(config))
+            }
+            "Extended" => {
+                let config = serde_json::from_value(Value::Object(object.clone()))
+                    .map_err(de::Error::custom)?;
+                Ok(Self::Extended(config))
             }
             "HelloTrade" => {
                 let config = serde_json::from_value(Value::Object(object.clone()))
@@ -352,6 +363,7 @@ impl VenueConfig {
         match self {
             Self::Kuru2(_) => "Kuru2",
             Self::Crystal(_) => "Crystal",
+            Self::Extended(_) => "Extended",
             Self::HelloTrade(_) => "HelloTrade",
             Self::Hyperliquid(_) => "Hyperliquid",
             Self::Kraken(_) => "Kraken",
@@ -372,6 +384,7 @@ impl VenueConfig {
         match self {
             Self::Kuru2(config) => config.instrument.as_ref(),
             Self::Crystal(config) => config.instrument.as_ref(),
+            Self::Extended(config) => config.instrument.as_ref(),
             Self::HelloTrade(config) => config.instrument.as_ref(),
             Self::Hyperliquid(config) => config.instrument.as_ref(),
             Self::Kraken(config) => config.instrument.as_ref(),
@@ -395,6 +408,7 @@ impl VenueConfig {
         match self {
             Self::Kuru2(venue) => venue.target_base_quantity,
             Self::Crystal(venue) => venue.target_base_quantity,
+            Self::Extended(venue) => venue.target_base_quantity,
             Self::Kraken(venue) => venue.target_base_quantity,
             Self::Okx(venue) => venue.target_base_quantity,
             Self::Based(venue) => venue.target_base_quantity,
@@ -443,7 +457,8 @@ impl VenueConfig {
             Self::Crystal(_) | Self::Perpl(_) | Self::Univ3(_) | Self::Univ4(_) => {
                 KeyUse::AccountNonce
             }
-            Self::HelloTrade(_)
+            Self::Extended(_)
+            | Self::HelloTrade(_)
             | Self::Hyperliquid(_)
             | Self::Kraken(_)
             | Self::Lighter(_)
@@ -461,6 +476,7 @@ impl VenueConfig {
         match self {
             Self::Kuru2(config) => config.private_key_env.as_deref(),
             Self::Crystal(config) => config.private_key_env.as_deref(),
+            Self::Extended(config) => config.private_key_env.as_deref(),
             Self::HelloTrade(config) => config.private_key_env.as_deref(),
             Self::Hyperliquid(config) => config.private_key_env.as_deref(),
             Self::Kraken(config) => config.private_key_env.as_deref(),
@@ -478,6 +494,7 @@ impl VenueConfig {
         match self {
             Self::Kuru2(config) => config.tick_size,
             Self::Crystal(config) => config.tick_size,
+            Self::Extended(config) => config.tick_size,
             Self::HelloTrade(config) => config.tick_size,
             Self::Hyperliquid(config) => config.tick_size,
             Self::Kraken(config) => config.tick_size,
@@ -504,6 +521,13 @@ impl VenueConfig {
     pub fn as_crystal(&self) -> Option<&CrystalVenueConfig> {
         match self {
             Self::Crystal(config) => Some(config),
+            _ => None,
+        }
+    }
+
+    pub fn as_extended(&self) -> Option<&ExtendedVenueConfig> {
+        match self {
+            Self::Extended(config) => Some(config),
             _ => None,
         }
     }
@@ -1576,29 +1600,6 @@ impl StrategyRunConfig {
         config.validate_with_registry(registry)?;
         Ok(config)
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct GlobalPositionProjectorConfig {
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default, rename = "type")]
-    pub projector_type: Option<String>,
-    #[serde(flatten)]
-    pub params: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PnlMonitorParams {
-    #[serde(default)]
-    pub drawdown_reduce: Option<f64>,
-    #[serde(default)]
-    pub drawdown_shutdown: Option<f64>,
-    /// Written `pnl_valuation_resume_delay_seconds` before the glossary
-    /// rename; read either way.
-    #[serde(default, alias = "pnl_valuation_resume_delay_seconds")]
-    pub pnl_mark_resume_delay_seconds: Option<f64>,
 }
 
 #[cfg(test)]

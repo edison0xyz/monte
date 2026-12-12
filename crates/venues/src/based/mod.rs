@@ -337,9 +337,9 @@ impl BalanceConfig {
             })?;
         match self.category {
             Category::Spot => {
-                crate::wallet_balances::binance_spot_balances(&response, &self.base, &self.quote)
+                crate::binance::spot_wallet_balances(&response, &self.base, &self.quote)
             }
-            Category::Perp => crate::wallet_balances::binance_perp_balances(
+            Category::Perp => crate::binance::perp_wallet_balances(
                 &response,
                 &self.symbol,
                 &self.base,

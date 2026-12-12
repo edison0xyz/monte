@@ -1,4 +1,5 @@
 use crate::FeedSettings;
+use crate::component_config::{FeedConfig, LookaheadConfig, SamplerConfig, SignalConfig};
 use crate::validation::{
     ConfigError, ValidationRegistry, finish_validation, validate_feed_settings, validate_feeds,
     validate_lookaheads, validate_output_format, validate_output_signals, validate_samplers,
@@ -6,7 +7,7 @@ use crate::validation::{
 };
 use monte_core::{InstrumentId, SignalId};
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -77,40 +78,4 @@ impl SignalSamplingConfig {
         config.validate_with_registry(registry)?;
         Ok(config)
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct SignalConfig {
-    #[serde(default)]
-    pub id: Option<SignalId>,
-    #[serde(default, rename = "type")]
-    pub signal_type: Option<String>,
-    #[serde(flatten)]
-    pub params: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct SamplerConfig {
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default, rename = "type")]
-    pub sampler_type: Option<String>,
-    #[serde(flatten)]
-    pub params: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct LookaheadConfig {
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default, rename = "type")]
-    pub lookahead_type: Option<String>,
-    #[serde(flatten)]
-    pub params: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct FeedConfig {
-    #[serde(flatten)]
-    pub params: Map<String, Value>,
 }
