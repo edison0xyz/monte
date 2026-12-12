@@ -23,6 +23,7 @@ pub(crate) mod level_archive;
 mod lighter;
 mod okx;
 pub(crate) mod onchain;
+mod polymarket;
 #[cfg(feature = "profiling")]
 mod profile;
 mod pyth;
@@ -78,6 +79,7 @@ use lighter::LighterHistoricalSource;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
 use okx::OkxHistoricalSource;
+use polymarket::PolymarketHistoricalSource;
 use pyth::PythHistoricalSource;
 use receive_time::ReceiveClock;
 use travix::TravixHistoricalSource;
@@ -632,6 +634,16 @@ impl HistoricalMarketDataReader {
                 profile.as_deref_mut(),
             ),
             "OKX" => OkxHistoricalSource.load_packets(
+                &self.market_data_root,
+                instrument,
+                start_ns,
+                end_ns,
+                require_end_coverage,
+                continuation.as_deref_mut(),
+                #[cfg(feature = "profiling")]
+                profile.as_deref_mut(),
+            ),
+            "POLYMARKET" => PolymarketHistoricalSource.load_packets(
                 &self.market_data_root,
                 instrument,
                 start_ns,
