@@ -526,6 +526,7 @@ fn submit_req(id: &str, side: Side, price: f64, quantity: f64, post_only: bool) 
         price,
         quantity,
         post_only,
+        reference_price: None,
     }
 }
 

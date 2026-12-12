@@ -8,6 +8,8 @@ mod actor_config;
 mod based;
 mod clmm_validation;
 mod iteration_validation;
+mod price_collar;
+mod signal_sampling;
 mod trading_hours;
 mod validation;
 
@@ -18,15 +20,19 @@ pub use based::{
     BasedCategoryConfig, BasedNetworkConfig, BasedVenueConfig, DEFAULT_BASED_API_KEY_ENV,
     DEFAULT_BASED_API_SECRET_ENV,
 };
+pub use signal_sampling::{
+    FeedConfig, LookaheadConfig, SamplerConfig, SignalConfig, SignalSamplingConfig,
+};
 pub use trading_hours::{TradingHours, TradingHoursError, TradingHoursStatus};
 
+use price_collar::validate_max_order_price_deviation_bps;
 pub use validation::{ConfigError, ValidationError, ValidationRegistry};
 use validation::{
     finish_validation, validate_actors, validate_feed_settings, validate_feeds,
-    validate_global_position_projectors, validate_lookaheads, validate_max_feed_silence,
-    validate_optional_non_negative_number, validate_output_format, validate_output_signals,
-    validate_pnl_mark_signal, validate_pnl_monitor_params, validate_post_trade, validate_samplers,
-    validate_signals, validate_strategy_id, validate_strategy_venue_compatibility, validate_venues,
+    validate_global_position_projectors, validate_max_feed_silence,
+    validate_optional_non_negative_number, validate_pnl_mark_signal, validate_pnl_monitor_params,
+    validate_post_trade, validate_signals, validate_strategy_id,
+    validate_strategy_venue_compatibility, validate_venues,
 };
 
 /// A live strategy's runtime config. It trades one venue per instrument its
@@ -1376,6 +1382,13 @@ pub struct StrategyConfig {
     removed_starting_positions: BTreeMap<InstrumentId, f64>,
     #[serde(default)]
     pub max_short_position: Option<f64>,
+    /// Optional per-instrument price collar in basis points. When set for an
+    /// instrument, `SubmitLimit`, `SubmitIoc`, and `ModifyLimit` intents whose
+    /// price deviates further than this from the instrument's own book
+    /// (excluding own resting orders) are blocked (`ModifyLimit` becomes a
+    /// `Cancel`).
+    #[serde(default)]
+    pub max_order_price_deviation_bps: BTreeMap<InstrumentId, f64>,
     #[serde(default)]
     pub feed_settings: BTreeMap<InstrumentId, FeedSettings>,
     /// Written `pnl_valuation` before the glossary rename; strategy files on
@@ -1505,6 +1518,12 @@ impl StrategyConfig {
             "max_short_position",
             &mut errors,
         );
+        validate_max_order_price_deviation_bps(
+            &self.max_order_price_deviation_bps,
+            &self.actors,
+            &self.feeds,
+            &mut errors,
+        );
         validate_pnl_mark_signal(
             self.pnl_mark_signal.as_ref(),
             self,
@@ -1566,117 +1585,11 @@ impl StrategyRunConfig {
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct SignalSamplingConfig {
-    #[serde(default)]
-    pub samplers: Vec<SamplerConfig>,
-    #[serde(default)]
-    pub signals: Vec<SignalConfig>,
-    pub output_signals: Vec<SignalId>,
-    #[serde(default)]
-    pub lookaheads: Vec<LookaheadConfig>,
-    #[serde(default)]
-    pub feeds: Vec<FeedConfig>,
-    #[serde(default)]
-    pub feed_settings: BTreeMap<InstrumentId, FeedSettings>,
-    #[serde(default)]
-    pub init_ts: Option<Value>,
-    #[serde(default)]
-    pub start_ts: Option<Value>,
-    #[serde(default)]
-    pub end_ts: Option<Value>,
-    #[serde(default)]
-    pub name: Option<String>,
-    #[serde(default)]
-    pub output_path: Option<String>,
-    #[serde(default)]
-    pub output_format: Option<String>,
-}
-
-impl SignalSamplingConfig {
-    pub fn from_json(input: &str) -> Result<Self, ConfigError> {
-        Self::from_json_with_registry(input, &ValidationRegistry::default())
-    }
-
-    pub fn from_json_with_registry(
-        input: &str,
-        registry: &ValidationRegistry,
-    ) -> Result<Self, ConfigError> {
-        let config = serde_json::from_str(input)?;
-        Self::validate_and_return(config, registry)
-    }
-
-    pub fn validate(&self) -> Result<(), ConfigError> {
-        self.validate_with_registry(&ValidationRegistry::default())
-    }
-
-    pub fn validate_with_registry(&self, registry: &ValidationRegistry) -> Result<(), ConfigError> {
-        let mut errors = Vec::new();
-        let signal_graph = validate_signals(&self.signals, registry, &mut errors);
-        validate_output_signals(&self.output_signals, &signal_graph.signal_ids, &mut errors);
-        validate_lookaheads(&self.lookaheads, &signal_graph.signal_ids, &mut errors);
-        validate_samplers(
-            &self.samplers,
-            registry,
-            &signal_graph.signal_ids,
-            &mut errors,
-        );
-        validate_feeds(&self.feeds, &mut errors);
-        validate_feed_settings(&self.feed_settings, &self.feeds, &mut errors);
-        validate_output_format(self.output_format.as_deref(), &mut errors);
-        finish_validation(errors)
-    }
-
-    fn validate_and_return(
-        config: Self,
-        registry: &ValidationRegistry,
-    ) -> Result<Self, ConfigError> {
-        config.validate_with_registry(registry)?;
-        Ok(config)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct SignalConfig {
-    #[serde(default)]
-    pub id: Option<SignalId>,
-    #[serde(default, rename = "type")]
-    pub signal_type: Option<String>,
-    #[serde(flatten)]
-    pub params: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct GlobalPositionProjectorConfig {
     #[serde(default)]
     pub id: Option<String>,
     #[serde(default, rename = "type")]
     pub projector_type: Option<String>,
-    #[serde(flatten)]
-    pub params: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct SamplerConfig {
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default, rename = "type")]
-    pub sampler_type: Option<String>,
-    #[serde(flatten)]
-    pub params: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct LookaheadConfig {
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default, rename = "type")]
-    pub lookahead_type: Option<String>,
-    #[serde(flatten)]
-    pub params: Map<String, Value>,
-}
-
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-pub struct FeedConfig {
     #[serde(flatten)]
     pub params: Map<String, Value>,
 }
