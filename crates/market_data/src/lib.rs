@@ -46,6 +46,7 @@ pub mod okx;
 mod onchain;
 pub mod perpl;
 pub mod process_lock;
+pub mod pyth;
 mod quantity_scaling;
 pub mod recorded_instruments;
 pub mod recorder_common;
@@ -58,6 +59,7 @@ mod stale_orders;
 #[cfg(test)]
 mod test_env;
 mod thread_priority;
+pub mod travix;
 pub mod univ3;
 pub mod univ4;
 pub mod upbit;

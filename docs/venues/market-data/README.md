@@ -18,6 +18,7 @@ changes the recorder.
 | [Perpl](perpl.md) | Monad | Order by order | [Yes](../order-entry/perpl.md) |
 | [HelloTrade](hellotrade.md) | Monad | Levels | [Yes](../order-entry/hellotrade.md) |
 | [Crystal](crystal.md) | Monad | Order by order | [Yes](../order-entry/crystal.md) |
+| [Travix](travix.md) | Off-chain | Levels | [Yes](../order-entry/travix.md) |
 | [Hyperliquid](hyperliquid.md) | Hyperliquid | Levels | [Yes](../order-entry/hyperliquid.md) |
 | [Lighter](lighter.md) | Lighter | Levels | [Yes](../order-entry/lighter.md) |
 | [Based (Atlas)](based.md) | Zero | Levels | [Yes](../order-entry/based.md) |
@@ -40,4 +41,5 @@ changes the recorder.
 | [Cboe EDGX](edgx.md) (via Databento) | Off-chain | Levels, order by order | No |
 | [IEX](iex.md) (via Databento) | Off-chain | Top of book | No |
 | [Databento blended markets](databento.md) (`EQUS.MINI`) | Off-chain | Top of book | No |
+| [Pyth Pro](pyth.md) (price feed) | Off-chain | Top of book (aggregate, no sizes) | No |
 | [Kuru](kuru.md) (retired; archived data only) | Monad | Order by order | No |

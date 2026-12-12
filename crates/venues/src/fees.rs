@@ -11,7 +11,7 @@
 
 use crate::{
     based, binance, bitget, bybit, cdc, coinbase, crystal, gate, hellotrade, hyperliquid, kraken,
-    kucoin, kuru, kuru2, lighter, okx, perpl, univ3, univ4,
+    kucoin, kuru, kuru2, lighter, okx, perpl, travix, univ3, univ4,
 };
 use monte_execution::FeeBps;
 
@@ -29,8 +29,8 @@ const fn bps(maker: f64, taker: f64) -> Option<FeeBps> {
 }
 
 /// `instrument`'s default fees, or `None` where there is no fee to default
-/// to: a venue that is not a trading venue (Databento), or one this does not
-/// know.
+/// to: a venue that is not a trading venue (Databento, Pyth), or one this
+/// does not know.
 pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
     let instrument = monte_core::canonical_id(instrument);
     let (venue, symbol) = instrument.split_once('.')?;
@@ -89,6 +89,12 @@ pub fn default_fee_bps(instrument: &str) -> Option<FeeBps> {
         // suffix (`<chain>.<BASE><QUOTE>_<pips>`). Swappers pay the fee; LPs
         // earn it as a negative maker fee (rebate), before any protocol cut.
         univ3::definition::VENUE | univ4::definition::VENUE => clmm_pool_fees(symbol),
+        // Travix does not publish a public VIP 0 fee schedule as of 2026-12
+        // (travix.gitbook.io/travix-docs/trading/trading-fees.md notes the
+        // example rate is illustrative only; actual rates come from
+        // authenticated `/api/v1/account/fee-rates/{symbol}`). Simulations
+        // must specify fees explicitly until a public schedule is confirmed.
+        travix::VENUE => None,
         _ => None,
     }
 }
@@ -176,8 +182,10 @@ mod tests {
         for instrument in [
             "BASED.BTCUSDT",
             "DB.EQUSM.AAPL",
+            "PYTH.METAL.XAUUSD",
             "NOWHERE.BTCUSD",
             "BTCUSD",
+            "TRAVIX.BTCUSDCP",
             "UNIV3.143.MONUSDC_10000",
         ] {
             assert_eq!(fees(instrument), None, "{instrument}");

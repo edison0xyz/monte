@@ -57,6 +57,7 @@ and process layout.
 | Kuru (KURU2) | [✓](venues/market-data/kuru2.md) | [✓](venues/order-entry/kuru2.md) | Monad | Spot | Order by order |
 | HelloTrade | [✓](venues/market-data/hellotrade.md) | [✓](venues/order-entry/hellotrade.md) | Monad | Perpetual | Levels |
 | Crystal | [✓](venues/market-data/crystal.md) | [✓](venues/order-entry/crystal.md) | Monad | Spot | Order by order |
+| Travix | [✓](venues/market-data/travix.md) | [✓](venues/order-entry/travix.md) | Off-chain | Perpetual | Levels |
 | Uniswap v3 (UNIV3) | [✓](venues/market-data/univ3.md) | [✓](venues/order-entry/univ3.md) | Monad | Spot (AMM) | Levels, drawn from each pool |
 | Uniswap v4 (UNIV4) | [✓](venues/market-data/univ4.md) | [✓](venues/order-entry/univ4.md) | Monad | Spot (AMM) | Levels, drawn from each pool |
 | Hyperliquid | [✓](venues/market-data/hyperliquid.md) | [✓](venues/order-entry/hyperliquid.md) | Hyperliquid | Perpetual | Levels |
@@ -79,6 +80,7 @@ and process layout.
 | Cboe EDGX | [✓](venues/market-data/edgx.md) (Databento) |  | Off-chain | US equities | Levels, order by order |
 | IEX | [✓](venues/market-data/iex.md) (Databento) |  | Off-chain | US equities | Top of book |
 | Databento blended markets (`EQUS.MINI`) | [✓](venues/market-data/databento.md) |  | Off-chain | US equities | Top of book |
+| Pyth Pro (price feed) | [✓](venues/market-data/pyth.md) |  | Off-chain | Metals, FX, US equities, crypto | Top of book (aggregate, no sizes) |
 
 ## Concepts
 
