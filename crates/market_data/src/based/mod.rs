@@ -22,7 +22,9 @@ use crate::recorder_common::{
     ShutdownSignal, WsStr, normalize_symbol, now_timestamp_ns, optional_long_value, optional_value,
     parse_decimal_f64, periodic_images_enabled, timestamp_ms_to_ns,
 };
-use crate::recorder_websocket::{ReadyFrames, connect_websocket};
+use crate::recorder_websocket::{
+    DEFAULT_SILENCE_LIMIT, connect_websocket, drain_ready_frames, skip_interval,
+};
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
 use anyhow::{Context, Result, anyhow, bail};
 use apache_avro::{Codec, Schema, types::Value};
@@ -59,10 +61,8 @@ const DEPTH_FIELDS: &[&str] = &[
 ];
 const TRADE_FIELDS: &[&str] = &["e", "E", "T", "s", "t", "p", "q", "m", "M", "X"];
 const HEARTBEAT_PERIOD: Duration = Duration::from_secs(20);
-const SILENCE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 
 mod config;
-mod depth_snapshot;
 mod diff_book;
 #[cfg(test)]
 mod recorder_tests;
@@ -115,7 +115,7 @@ impl CategoryApp {
         let publisher = BestEffortNatsPublisher::from_env("based-market-data-writer");
         let publisher_session_id = new_publisher_session_id("based");
         let mut apps = Vec::new();
-        let http = depth_snapshot::http_client()?;
+        let http = crate::binance::depth_snapshot::http_client_for_venue(VENUE)?;
         for category in [Category::Spot, Category::Perp] {
             let markets = config
                 .markets
@@ -205,23 +205,20 @@ impl CategoryApp {
 
         let stop_at = self.run_seconds.map(|duration| Instant::now() + duration);
         let mut last_message = Instant::now();
-        let mut heartbeat =
-            tokio::time::interval_at(Instant::now() + HEARTBEAT_PERIOD, HEARTBEAT_PERIOD);
-        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut rotate_tick = tokio::time::interval(Duration::from_secs(1));
-        rotate_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut book_tick = tokio::time::interval(diff_book::TICK);
-        book_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut heartbeat = skip_interval(HEARTBEAT_PERIOD);
+        let mut rotate_tick = skip_interval(Duration::from_secs(1));
+        let mut book_tick = skip_interval(diff_book::TICK);
         let mut snapshot_results = self
             .snapshot_results
             .take()
             .context("Based snapshot results already taken")?;
         let mut config_refresh =
             spawn_config_watcher(&[RECORDED_INSTRUMENTS_ENV], Config::from_env)?;
+        let ws_label = format!("{VENUE} {}", self.category.as_str());
         loop {
             tokio::select! {
                 _ = rotate_tick.tick() => {
-                    if last_message.elapsed() > SILENCE_LIMIT {
+                    if last_message.elapsed() > DEFAULT_SILENCE_LIMIT {
                         bail!(
                             "Based {} websocket silent for {:?}",
                             self.category.as_str(),
@@ -260,37 +257,11 @@ impl CategoryApp {
                         .with_context(|| format!("failed to send Based {} ping", self.category.as_str()))?;
                 }
                 message = ws.next() => {
-                    let mut ready = ReadyFrames::new();
-                    let mut frame = (message, receive_clock.last_read_ns());
-                    loop {
-                        let (message, received_timestamp_ns) = frame;
-                        let Some(message) = message else {
-                            bail!("Based websocket closed for {}", self.category.as_str());
-                        };
-                        last_message = Instant::now();
-                        match message.context("Based websocket error")? {
-                            Message::Text(text) => self.handle_text(&text, received_timestamp_ns)?,
-                            Message::Binary(bytes) => {
-                                let text = std::str::from_utf8(&bytes)
-                                    .context("Based websocket binary message is not UTF-8")?;
-                                self.handle_text(text, received_timestamp_ns)?;
-                            }
-                            Message::Ping(payload) => {
-                                ws.send(Message::Pong(payload))
-                                    .await
-                                    .context("failed to send Based pong")?;
-                            }
-                            Message::Close(frame) => bail!(
-                                "Based {} websocket closed by the venue: {frame:?}",
-                                self.category.as_str()
-                            ),
-                            Message::Pong(_) | Message::Frame(_) => {}
-                        }
-                        let Some(next) = ready.next(&mut ws, &receive_clock) else {
-                            break;
-                        };
-                        frame = (next.message, next.received_ns);
-                    }
+                    last_message = Instant::now();
+                    drain_ready_frames(&mut ws, &receive_clock, message, &ws_label, |text, ts| {
+                        self.handle_text(text, ts)
+                    })
+                    .await?;
                 }
             }
             self.flush_live()?;

@@ -13,7 +13,6 @@ mod rest;
 use self::rest::Rest;
 use super::orders::{BasedOrders, RestCallResult};
 use super::signing::BasedSigner;
-use super::units::OrderUnits;
 use super::{Category, MarketDefinition};
 pub(crate) use crate::live_session::RecoveryLimits;
 use crate::live_session::{
@@ -138,7 +137,7 @@ fn start(
             definition.instrument
         ));
     }
-    let units = OrderUnits::from_definition(&definition)?;
+    let units = super::units::units_from_definition(&definition)?;
     units.check_tick_size(config.tick_size)?;
 
     if config.category == Category::Perp {

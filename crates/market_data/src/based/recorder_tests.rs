@@ -1,5 +1,5 @@
 use super::config::{BookStream, Config, MarketConfig};
-use super::depth_snapshot::DepthSnapshot;
+use crate::binance::depth_snapshot::DepthSnapshot;
 use super::diff_book::SnapshotResult;
 use super::*;
 use crate::level_events::Level;

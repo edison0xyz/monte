@@ -11,11 +11,12 @@
 
 use super::{DEAD_MAN_HORIZON_MS, Session, open_user_stream};
 use crate::live_session::{
-    Interrupt, drain_commands_during_recovery, position_confirmed, retry_until,
+    Interrupt, balance_confirmed, drain_commands_during_recovery, position_confirmed,
+    retry_until_or_shutdown, wait_poll_commands,
 };
 use crate::worker::now_timestamp_ns;
 use monte_execution::ExecutionError;
-use tokio::time::{Instant, sleep};
+use tokio::time::Instant;
 
 impl Session {
     pub(super) async fn recover(&mut self, reason: String) -> Result<(), Interrupt> {
@@ -27,17 +28,27 @@ impl Session {
 
         let reconnect_deadline = Instant::now() + self.limits.reconnect;
         let _ = self.rest.sync_server_time().await;
-        let (user_stream, listen_key) = retry_until(reconnect_deadline, "Based reconnect", || async {
-            let (ws, listen_key) = open_user_stream(&self.user_stream_url, &self.rest).await?;
-            if self.category == crate::based::Category::Perp {
-                self.rest
-                    .countdown_cancel_all(DEAD_MAN_HORIZON_MS)
-                    .await
-                    .map_err(|e| format!("re-arm dead-man switch: {e}"))?;
-            }
-            Ok((ws, listen_key))
-        })
+        let user_stream_url = self.user_stream_url.clone();
+        let category = self.category;
+        let rest = &self.rest;
+        let (user_stream, listen_key) = retry_until_or_shutdown(
+            reconnect_deadline,
+            "Based reconnect",
+            &mut self.commands,
+            &self.output,
+            "Based",
+            || async {
+                let (ws, listen_key) = open_user_stream(&user_stream_url, rest).await?;
+                if category == crate::based::Category::Perp {
+                    rest.countdown_cancel_all(DEAD_MAN_HORIZON_MS)
+                        .await
+                        .map_err(|e| format!("re-arm dead-man switch: {e}"))?;
+                }
+                Ok((ws, listen_key))
+            },
+        )
         .await
+        .ok_or(Interrupt::Shutdown)?
         .map_err(|e| {
             Interrupt::Failed(ExecutionError::new(format!("Based reconnect failed: {e}")))
         })?;
@@ -53,10 +64,17 @@ impl Session {
 
         let settle_deadline = Instant::now() + self.limits.settle;
 
-        retry_until(settle_deadline, "Based recovery cancel-all", || async {
-            self.rest.cancel_all_open_orders().await
-        })
+        let rest = &self.rest;
+        retry_until_or_shutdown(
+            settle_deadline,
+            "Based recovery cancel-all",
+            &mut self.commands,
+            &self.output,
+            "Based",
+            || async { rest.cancel_all_open_orders().await },
+        )
         .await
+        .ok_or(Interrupt::Shutdown)?
         .map_err(|e| {
             Interrupt::Failed(ExecutionError::new(format!(
                 "Based recovery cancel-all failed: {e}"
@@ -146,26 +164,16 @@ impl Session {
                     crate::based::Category::Spot => {
                         let expected = self.orders.expected_spot_base_balance();
                         let tolerance = self.orders.units.step_size() * 0.25;
-                        match self.rest.read_spot_base_balance(&self.orders.base).await {
-                            Ok(actual) if (actual - expected).abs() <= tolerance => true,
-                            Ok(actual) if past_deadline => {
-                                return Err(Interrupt::Failed(ExecutionError::new(format!(
-                                    "Based spot {} balance is {actual}, but fills add up to \
-                                     {expected}",
-                                    self.orders.base
-                                ))));
-                            }
-                            Err(error) if past_deadline => {
-                                return Err(Interrupt::Failed(ExecutionError::new(format!(
-                                    "cannot confirm Based spot balance: {error}"
-                                ))));
-                            }
-                            Ok(_) => false,
-                            Err(error) => {
-                                eprintln!("Based spot account read failed: {error}");
-                                false
-                            }
-                        }
+                        let read = self.rest.read_spot_base_balance(&self.orders.base).await;
+                        balance_confirmed(
+                            "Based spot",
+                            &self.orders.base,
+                            read,
+                            expected,
+                            tolerance,
+                            past_deadline,
+                        )
+                        .map_err(Interrupt::Failed)?
                     }
                 };
                 if confirmed {
@@ -181,7 +189,13 @@ impl Session {
                             ))));
                         }
                         eprintln!("Based recovery dead-man switch re-arm failed: {error}");
-                        sleep(self.limits.poll).await;
+                        wait_poll_commands(
+                            self.limits.poll,
+                            &mut self.commands,
+                            &self.output,
+                            "Based",
+                        )
+                        .await?;
                         continue;
                     }
                     eprintln!("Based: connection recovered");
@@ -193,7 +207,7 @@ impl Session {
                 )));
             }
 
-            sleep(self.limits.poll).await;
+            wait_poll_commands(self.limits.poll, &mut self.commands, &self.output, "Based").await?;
         }
     }
 

@@ -310,45 +310,6 @@ pub struct BalanceConfig {
     pub api_secret: String,
 }
 
-impl BalanceConfig {
-    pub(crate) fn read(&self) -> Result<Vec<crate::wallet_balances::WalletBalance>, crate::evm::EvmError> {
-        let signer = signing::BasedSigner::new(self.api_key.clone(), self.api_secret.clone())
-            .map_err(crate::evm::EvmError::new)?;
-        let timestamp_ms = crate::worker::now_timestamp_ns() / 1_000_000;
-        let query = signer.signed_query(&[], timestamp_ms);
-        let path = match self.category {
-            Category::Spot => "/api/v3/account",
-            Category::Perp => "/fapi/v2/account",
-        };
-        let url = format!("{}{path}?{query}", self.rest_url.trim_end_matches('/'));
-        let response: serde_json::Value = reqwest::blocking::Client::builder()
-            .timeout(std::time::Duration::from_secs(5))
-            .build()
-            .and_then(|client| {
-                client
-                    .get(&url)
-                    .header("X-MBX-APIKEY", signer.api_key())
-                    .send()
-            })
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .and_then(reqwest::blocking::Response::json)
-            .map_err(|e| {
-                crate::evm::EvmError::new(format!("Based balance request: {}", e.without_url()))
-            })?;
-        match self.category {
-            Category::Spot => {
-                crate::wallet_balances::binance_spot_balances(&response, &self.base, &self.quote)
-            }
-            Category::Perp => crate::wallet_balances::binance_perp_balances(
-                &response,
-                &self.symbol,
-                &self.base,
-                &self.quote,
-            ),
-        }
-    }
-}
-
 /// Build the `exchangeInfo` URL for one Based symbol.
 pub(crate) fn exchange_info_url(rest_url: &str, category: Category, symbol: &str) -> String {
     match category {
@@ -388,50 +349,6 @@ pub(crate) fn resolve_trading_symbol(
         ));
     }
     Ok(defs.remove(0))
-}
-
-/// Parse total (`free + locked`) balance for `asset` from a Spot `/api/v3/account` response.
-pub(crate) fn parse_spot_asset_total(account: &serde_json::Value, asset: &str) -> Result<f64, String> {
-    let balances = account["balances"]
-        .as_array()
-        .ok_or_else(|| "Based spot balances missing".to_owned())?;
-    let Some(entry) = balances.iter().find(|b| b["asset"].as_str() == Some(asset)) else {
-        return Ok(0.0);
-    };
-    let free: f64 = entry["free"]
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .filter(|v: &f64| v.is_finite())
-        .ok_or_else(|| format!("Based spot {asset} free balance invalid"))?;
-    let locked: f64 = entry["locked"]
-        .as_str()
-        .and_then(|s| s.parse().ok())
-        .filter(|v: &f64| v.is_finite())
-        .ok_or_else(|| format!("Based spot {asset} locked balance invalid"))?;
-    Ok(free + locked)
-}
-
-/// Parse `positionAmt` (`positionSide == "BOTH"`) for `symbol` from a Based
-/// `/fapi/v2/account` response.
-pub(crate) fn parse_perp_position_amt<'a>(
-    account: &'a serde_json::Value,
-    symbol: &str,
-) -> Result<&'a str, String> {
-    let positions = account["positions"]
-        .as_array()
-        .ok_or_else(|| "Based perpetual positions missing".to_owned())?;
-    let position = positions
-        .iter()
-        .find(|p| {
-            p["symbol"].as_str() == Some(symbol)
-                && p["positionSide"].as_str().unwrap_or("BOTH") == "BOTH"
-        })
-        .and_then(|p| p["positionAmt"].as_str())
-        .unwrap_or("0");
-    if !position.parse::<f64>().is_ok_and(f64::is_finite) {
-        return Err("Based perpetual positionAmt invalid".to_owned());
-    }
-    Ok(position)
 }
 
 /// Fetch one Based market's definition synchronously from `exchangeInfo`.

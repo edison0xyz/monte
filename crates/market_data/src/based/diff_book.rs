@@ -1,7 +1,7 @@
 //! Recording a Based diff-depth book, reusing [`crate::binance::book_sync::BookSync`]
 //! and [`crate::local_book::LocalBook`].
 
-use super::depth_snapshot::{self, DepthSnapshot, FIRST_RETRY_DELAY, MAX_RETRY_DELAY};
+use crate::binance::depth_snapshot::{self, DepthSnapshot, FIRST_RETRY_DELAY, MAX_RETRY_DELAY};
 use super::{
     BasedEvent, BasedPayload, BookStream, CategoryApp, VENUE, WsDepth, levels_from_ws,
 };
@@ -89,7 +89,15 @@ impl SnapshotFetcher {
         let limit = self.limit;
         let results = self.results.clone();
         tokio::spawn(async move {
-            let snapshot = depth_snapshot::fetch(&http, &base_url, category, &symbol, limit).await;
+            let snapshot = depth_snapshot::fetch_for_venue(
+                &http,
+                VENUE,
+                &base_url,
+                category == Category::Perp,
+                &symbol,
+                limit,
+            )
+            .await;
             let _ = results.send(SnapshotResult { symbol, snapshot });
         });
     }

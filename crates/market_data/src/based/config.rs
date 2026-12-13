@@ -1,6 +1,6 @@
 //! Configuration for the Based (Atlas) market-data recorder.
 
-use super::depth_snapshot;
+use crate::binance::depth_snapshot;
 use crate::recorded_instruments::load_recorded;
 use crate::recorder_common::{
     AvroCodecChoice, env_var_any, initial_lookback_env, market_data_root_env,
@@ -112,8 +112,8 @@ impl Config {
                     .context("invalid BASED_DEPTH_SNAPSHOT_LIMIT")
             })
             .transpose()?
-            .unwrap_or(depth_snapshot::DEFAULT_SNAPSHOT_LIMIT);
-        let http = depth_snapshot::http_client()?;
+            .unwrap_or(500);
+        let http = depth_snapshot::http_client_for_venue("Based")?;
         let markets = based::fetch_definitions(&http, &spot_rest_url, &perp_rest_url, &recorded)
             .await
             .map_err(|error| anyhow!(error))

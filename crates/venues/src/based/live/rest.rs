@@ -6,9 +6,9 @@ use super::super::orders::{RestCallResult, RestOrderStatus, RestTrade};
 use super::super::signing::BasedSigner;
 use super::super::units::OrderUnits;
 use super::super::{
-    Category, ExchangeInfo, MarketDefinition, exchange_info_url, parse_perp_position_amt,
-    parse_spot_asset_total, resolve_trading_symbol,
+    Category, ExchangeInfo, MarketDefinition, exchange_info_url, resolve_trading_symbol,
 };
+use crate::binance::{parse_perp_position_amt, parse_spot_asset_total};
 use crate::worker::now_timestamp_ns;
 use serde_json::Value;
 use std::sync::Arc;

@@ -9,15 +9,12 @@
 //! API key's fingerprint so two live strategies cannot share one key.
 
 use crate::RuntimeBuildError;
-use crate::worker_venue::{WorkerLiveExecutionVenue, guard};
+use crate::worker_venue::{WorkerLiveExecutionVenue, guard, offchain_shutdown_grace};
 use monte_config::{BasedCategoryConfig, BasedNetworkConfig, BasedVenueConfig, VenueConfig};
 use monte_strategy::OrderSizeRules;
 use monte_venues::based::{BasedLiveConfig, BasedNetwork, Category, connect_based_live_venue};
 use monte_venues::{signing::api_key_fingerprint, strategy_key};
 use std::time::Duration;
-
-/// Cancels are acknowledged within a REST round trip, with no on-chain wait.
-const DEFAULT_SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 pub fn based_venue_config(venue: &VenueConfig) -> Result<&BasedVenueConfig, RuntimeBuildError> {
     match venue {
@@ -29,9 +26,7 @@ pub fn based_venue_config(venue: &VenueConfig) -> Result<&BasedVenueConfig, Runt
 }
 
 pub fn based_shutdown_grace(venue: &BasedVenueConfig) -> Duration {
-    venue
-        .shutdown_grace_secs
-        .map_or(DEFAULT_SHUTDOWN_GRACE, Duration::from_secs)
+    offchain_shutdown_grace(venue.shutdown_grace_secs)
 }
 
 pub fn based_network(venue: &BasedVenueConfig) -> BasedNetwork {

@@ -526,6 +526,7 @@ fn submit_req(id: &str, side: Side, price: f64, quantity: f64, post_only: bool) 
         price,
         quantity,
         post_only,
+        reference_price: None,
     }
 }
 
@@ -829,7 +830,7 @@ fn test_based_orders() -> super::orders::BasedOrders {
         atlas_symbol: Some("BTCUSDT-PERP".into()),
         atlas_market_id: Some(1),
     };
-    let units = super::units::OrderUnits::from_definition(&def).unwrap();
+    let units = super::units::units_from_definition(&def).unwrap();
     super::orders::BasedOrders::new(
         InstrumentId::from("BASED.BTCUSDTP"),
         Category::Perp,

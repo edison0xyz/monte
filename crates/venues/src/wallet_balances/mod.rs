@@ -238,7 +238,16 @@ impl BalanceReader {
                 inst_id,
                 credentials,
             } => okx::read_okx_balances(rest_url, inst_id, credentials),
-            BalanceSource::Based(cfg) => crate::based::read_balances(cfg),
+            BalanceSource::Based(cfg) => binance::read_binance_dialect_balances(
+                "Based",
+                &cfg.rest_url,
+                cfg.category == crate::based::Category::Perp,
+                &cfg.symbol,
+                &cfg.base,
+                &cfg.quote,
+                &cfg.api_key,
+                &cfg.api_secret,
+            ),
             BalanceSource::Binance {
                 rest_url,
                 category,

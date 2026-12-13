@@ -69,7 +69,7 @@ const SILENCE_LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 6
 
 pub(crate) mod book_sync;
 mod config;
-mod depth_snapshot;
+pub(crate) mod depth_snapshot;
 mod diff_book;
 mod sbe;
 
