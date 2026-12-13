@@ -618,6 +618,7 @@ impl Session {
                     .on_cancel_all_reply(&internal_order_ids, result, now_ns)
                     .map_err(fatal)?;
                 self.output.emit_all(events);
+                self.spawn_deferred_cancels();
             }
             RestTaskDone::DeadManRefresh(Ok(())) => {}
             RestTaskDone::DeadManRefresh(Err(err)) => {

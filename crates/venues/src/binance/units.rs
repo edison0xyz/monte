@@ -119,6 +119,17 @@ impl OrderUnits {
         Ok(())
     }
 
+    /// Convert a decimal price string from the venue into integer ticks.
+    pub(crate) fn price_from_str(&self, text: &str) -> Result<u64, String> {
+        let value: f64 = text
+            .parse()
+            .map_err(|e| format!("invalid price {text:?}: {e}"))?;
+        if !value.is_finite() || value < 0.0 {
+            return Err(format!("invalid price {text:?}"));
+        }
+        Ok((value / self.price_step.value()).round() as u64)
+    }
+
     /// Convert a decimal quantity string from Binance into integer steps.
     pub(crate) fn qty_from_str(&self, text: &str) -> Result<u64, String> {
         let value: f64 = text

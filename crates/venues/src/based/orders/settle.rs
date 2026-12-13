@@ -25,6 +25,7 @@ pub(crate) struct RestOrderStatus {
     pub(crate) status: String,
     pub(crate) update_time_ms: Option<u64>,
     pub(crate) orig_qty: Option<String>,
+    pub(crate) price: Option<String>,
 }
 
 impl BasedOrders {
@@ -80,10 +81,16 @@ impl BasedOrders {
             .orig_qty
             .as_deref()
             .and_then(|q| self.units.qty_from_str(q).ok());
-        let applied = orig_qty.is_some_and(|total| {
-            self.orders
-                .get(internal_order_id)
-                .is_some_and(|parent| total > parent.quantity_steps)
+        let price_ticks = status
+            .price
+            .as_deref()
+            .and_then(|p| self.units.price_from_str(p).ok())
+            .filter(|&p| p > 0);
+        let applied = self.orders.get(internal_order_id).is_some_and(|parent| {
+            orig_qty.is_some_and(|total| total != parent.quantity_steps)
+                || price_ticks.is_some_and(|ticks| {
+                    parent.price_ticks.is_some_and(|parent_ticks| ticks != parent_ticks)
+                })
         });
         match self.in_flight_modify_child(internal_order_id) {
             Some(child_id) if applied => {

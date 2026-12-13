@@ -1162,3 +1162,202 @@ fn stream_gap_clears_trade_watermark_and_replace_validates_tif_and_post_only() {
     ));
     assert!(!orders.has_open_orders());
 }
+
+#[test]
+fn price_only_modify_detected_in_recovery_and_after_dropped_amendment() {
+    use super::orders::{RestCallResult, RestOrderStatus};
+    let mut orders = test_based_orders();
+
+    // 1. Recovery path: BUY 48000 qty 0.002 modified to 48005 qty 0.002 (same qty),
+    //    then REST query returns FILLED at price 48005.
+    let p1 = InternalOrderId::from("p1");
+    let c1 = InternalOrderId::from("c1");
+    let sub = orders
+        .submit(&submit_req("p1", Side::Buy, 48000.0, 0.002, true), 10)
+        .unwrap();
+    let cloid1 = sub
+        .params
+        .iter()
+        .find(|(k, _)| *k == "newClientOrderId")
+        .unwrap()
+        .1
+        .clone();
+    let _ = orders
+        .on_submit_reply(
+            &p1,
+            RestCallResult::Ok(json!({ "orderId": 1001, "status": "NEW", "updateTime": 100 })),
+            11,
+        )
+        .unwrap();
+    let _ = orders
+        .replace(
+            &ReplaceOrderRequest {
+                cancel: cancel_req("p1", Side::Buy),
+                submit: submit_req("c1", Side::Buy, 48005.0, 0.002, true),
+            },
+            12,
+        )
+        .unwrap();
+    let status = RestOrderStatus {
+        order_id: 1001,
+        status: "FILLED".to_owned(),
+        update_time_ms: Some(200),
+        orig_qty: Some("0.00200".to_owned()),
+        price: Some("48005".to_owned()),
+    };
+    let (active_id, ev) = orders.resolve_rest_status(&p1, &status, 13);
+    assert_eq!(active_id, c1, "price-only modify must transfer to child in recovery");
+    assert!(ev.iter().any(|e| matches!(
+        e.event,
+        OrderEvent::Accepted { ref internal_order_id, .. } if internal_order_id == &c1
+    )));
+    assert_eq!(orders.by_oid.get(&1001), Some(&c1));
+    assert_eq!(orders.by_cloid.get(&cloid1), Some(&c1));
+
+    // 2. Stream gap path: AMENDMENT dropped, TRADE arrives with new limit price "p": "48010".
+    let p2 = InternalOrderId::from("p2");
+    let c2 = InternalOrderId::from("c2");
+    let sub2 = orders
+        .submit(&submit_req("p2", Side::Buy, 48000.0, 0.002, true), 20)
+        .unwrap();
+    let cloid2 = sub2
+        .params
+        .iter()
+        .find(|(k, _)| *k == "newClientOrderId")
+        .unwrap()
+        .1
+        .clone();
+    let _ = orders
+        .on_submit_reply(
+            &p2,
+            RestCallResult::Ok(json!({ "orderId": 1002, "status": "NEW", "updateTime": 300 })),
+            21,
+        )
+        .unwrap();
+    let _ = orders
+        .replace(
+            &ReplaceOrderRequest {
+                cancel: cancel_req("p2", Side::Buy),
+                submit: submit_req("c2", Side::Buy, 48010.0, 0.002, true),
+            },
+            22,
+        )
+        .unwrap();
+    let ev = orders
+        .on_stream_event(
+            &json!({
+                "e": "ORDER_TRADE_UPDATE",
+                "E": 400,
+                "o": {
+                    "s": "BTCUSDT",
+                    "c": cloid2,
+                    "i": 1002,
+                    "x": "TRADE",
+                    "X": "FILLED",
+                    "p": "48010",
+                    "q": "0.00200",
+                    "l": "0.00200",
+                    "L": "48010",
+                    "z": "0.00200",
+                    "n": "0.01",
+                    "N": "USDT",
+                    "m": false,
+                    "t": 9001,
+                    "T": 400
+                }
+            }),
+            23,
+        )
+        .unwrap();
+    assert!(ev.iter().any(|e| matches!(
+        e.event,
+        OrderEvent::Filled { ref internal_order_id, price, .. }
+            if internal_order_id == &c2 && (price - 48010.0).abs() < 1e-9
+    )));
+}
+
+#[test]
+fn cancel_all_emits_expired_for_unrequested_and_defers_for_inflight_submit() {
+    use super::orders::RestCallResult;
+    let mut orders = test_based_orders();
+
+    // Resting order O_other (not included in cancel_all requests).
+    let o_other = InternalOrderId::from("o_other");
+    let sub_other = orders
+        .submit(&submit_req("o_other", Side::Buy, 48000.0, 0.002, true), 10)
+        .unwrap();
+    let cloid_other = sub_other
+        .params
+        .iter()
+        .find(|(k, _)| *k == "newClientOrderId")
+        .unwrap()
+        .1
+        .clone();
+    let _ = orders
+        .on_submit_reply(
+            &o_other,
+            RestCallResult::Ok(json!({ "orderId": 2001, "status": "NEW", "updateTime": 100 })),
+            11,
+        )
+        .unwrap();
+
+    // In-flight submit O_inflight (included in cancel_all requests before POST replies).
+    let o_inflight = InternalOrderId::from("o_inflight");
+    let _ = orders
+        .submit(&submit_req("o_inflight", Side::Buy, 48001.0, 0.002, true), 12)
+        .unwrap();
+
+    let (covered, uncovered) = orders.prepare_cancel_all(&[cancel_req("o_inflight", Side::Buy)]);
+    assert_eq!(covered, vec![o_inflight.clone()]);
+    assert!(uncovered.is_empty());
+
+    // OE-B: collateral CANCELED on non-requested O_other emits Expired, not CancelAccepted.
+    let ev = orders
+        .on_stream_event(
+            &json!({
+                "e": "ORDER_TRADE_UPDATE",
+                "E": 200,
+                "o": {
+                    "s": "BTCUSDT",
+                    "c": cloid_other,
+                    "i": 2001,
+                    "x": "CANCELED",
+                    "X": "CANCELED",
+                    "p": "48000",
+                    "q": "0.00200",
+                    "l": "0",
+                    "L": "0",
+                    "z": "0",
+                    "n": "0",
+                    "N": "USDT",
+                    "m": false,
+                    "t": -1,
+                    "T": 200
+                }
+            }),
+            13,
+        )
+        .unwrap();
+    assert!(ev.iter().any(|e| matches!(
+        e.event,
+        OrderEvent::Expired { ref internal_order_id, .. } if internal_order_id == &o_other
+    )));
+
+    // OE-C: CancelAll returns 200 OK before POST completes; once POST returns NEW,
+    // drain_deferred_cancels produces a targeted cancel for O_inflight.
+    let _ = orders
+        .on_cancel_all_reply(&covered, RestCallResult::Ok(json!({"code": 200})), 14)
+        .unwrap();
+    assert!(orders.drain_deferred_cancels().is_empty());
+    let _ = orders
+        .on_submit_reply(
+            &o_inflight,
+            RestCallResult::Ok(json!({ "orderId": 2002, "status": "NEW", "updateTime": 250 })),
+            15,
+        )
+        .unwrap();
+    let deferred = orders.drain_deferred_cancels();
+    assert_eq!(deferred.len(), 1);
+    assert_eq!(deferred[0].internal_order_id, o_inflight);
+}
+

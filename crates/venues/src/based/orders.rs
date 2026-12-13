@@ -72,6 +72,9 @@ pub(crate) struct Order {
     /// Exchange order's total `origQty` in steps (for `PUT /fapi/v1/order`
     /// children this includes fills already executed before the modify).
     pub(crate) quantity_steps: u64,
+    /// Quantized limit price in ticks, used to detect price-only modifies
+    /// during recovery or after a dropped `AMENDMENT` stream frame.
+    pub(crate) price_ticks: Option<u64>,
     pub(crate) order_id: Option<u64>,
     pub(crate) placing: bool,
     pub(crate) accepted: bool,
@@ -353,6 +356,7 @@ impl BasedOrders {
             )]);
         }
 
+        let price_ticks = self.units.price_from_str(&price_str).ok();
         let cloid = self.next_client_order_id();
         let side_str = match request.side {
             Side::Buy => "BUY",
@@ -405,6 +409,7 @@ impl BasedOrders {
                 side: request.side,
                 post_only: request.post_only,
                 quantity_steps: steps,
+                price_ticks,
                 order_id: None,
                 placing: true,
                 accepted: false,
@@ -599,6 +604,7 @@ impl BasedOrders {
             return Err(replace_local_reject(now_ns, parent_id, child_id, reason));
         }
 
+        let price_ticks = self.units.price_from_str(&price_str).ok();
         let parent_cloid = parent.client_order_id.clone();
         let parent_side = parent.side;
         let parent_post_only = parent.post_only;
@@ -619,6 +625,7 @@ impl BasedOrders {
                 side: parent_side,
                 post_only: parent_post_only,
                 quantity_steps: total_steps,
+                price_ticks,
                 order_id: parent_oid,
                 placing: true,
                 accepted: false,
@@ -649,10 +656,14 @@ impl BasedOrders {
         })
     }
 
-    /// Mark all currently open orders as cancel-requested for `DELETE /fapi/v1/allOpenOrders`.
-    /// Returns `(covered_ids, already_closed_ids)` for the IDs in `requests` only;
-    /// other tracked open orders are marked `CancelState::Sent` without adding them
-    /// to `covered` so timings and error replies only cover requested IDs.
+    /// Mark requested open orders as cancel-requested for `DELETE /fapi/v1/allOpenOrders`.
+    /// Returns `(covered_ids, already_closed_ids)` for the IDs in `requests` only:
+    /// - Non-requested open orders stay `CancelState::None` so if Based cancels them
+    ///   as collateral they emit `OrderEvent::Expired` (valid from `Resting` /
+    ///   `PendingSubmit`) rather than `CancelAccepted` (`InvalidTransition`).
+    /// - Requested orders whose `POST` placement is still in flight are marked
+    ///   `CancelState::Deferred` so a targeted `DELETE /fapi/v1/order` follows up
+    ///   once placement settles if `DELETE /fapi/v1/allOpenOrders` raced ahead.
     pub(crate) fn prepare_cancel_all(
         &mut self,
         requests: &[CancelOrderRequest],
@@ -664,16 +675,15 @@ impl BasedOrders {
                 && !order.terminal
             {
                 if order.cancel == CancelState::None {
-                    order.cancel = CancelState::Sent;
+                    order.cancel = if order.placing && !order.accepted {
+                        CancelState::Deferred
+                    } else {
+                        CancelState::Sent
+                    };
                 }
                 covered.push(req.internal_order_id.clone());
             } else {
                 uncovered.push(req.internal_order_id.clone());
-            }
-        }
-        for order in self.orders.values_mut() {
-            if !order.terminal && order.cancel == CancelState::None {
-                order.cancel = CancelState::Sent;
             }
         }
         (covered, uncovered)

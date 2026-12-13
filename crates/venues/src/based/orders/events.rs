@@ -14,6 +14,7 @@ struct StreamOrderUpdate<'a> {
     order_id: u64,
     exec_type: &'a str,
     order_status: &'a str,
+    price: Option<&'a str>,
     last_qty: &'a str,
     last_price: &'a str,
     cum_qty: &'a str,
@@ -39,6 +40,7 @@ impl BasedOrders {
                     order_id: o["i"].as_u64().unwrap_or(0),
                     exec_type: o["x"].as_str().unwrap_or(""),
                     order_status: o["X"].as_str().unwrap_or(""),
+                    price: o["p"].as_str(),
                     last_qty: o["l"].as_str().unwrap_or("0"),
                     last_price: o["L"].as_str().unwrap_or("0"),
                     cum_qty: o["z"].as_str().unwrap_or("0"),
@@ -59,6 +61,7 @@ impl BasedOrders {
                     order_id: msg["i"].as_u64().unwrap_or(0),
                     exec_type: msg["x"].as_str().unwrap_or(""),
                     order_status: msg["X"].as_str().unwrap_or(""),
+                    price: msg["p"].as_str(),
                     last_qty: msg["l"].as_str().unwrap_or("0"),
                     last_price: msg["L"].as_str().unwrap_or("0"),
                     cum_qty: msg["z"].as_str().unwrap_or("0"),
@@ -319,6 +322,16 @@ impl BasedOrders {
         };
         if let Some(orig_qty) = update.orig_qty.and_then(|q| self.units.qty_from_str(q).ok())
             && orig_qty != parent.quantity_steps
+        {
+            return true;
+        }
+        if let Some(price_ticks) = update
+            .price
+            .and_then(|p| self.units.price_from_str(p).ok())
+            .filter(|&p| p > 0)
+            && parent
+                .price_ticks
+                .is_some_and(|parent_ticks| price_ticks != parent_ticks)
         {
             return true;
         }

@@ -298,6 +298,7 @@ impl Rest {
                     status,
                     update_time_ms,
                     orig_qty: json["origQty"].as_str().map(str::to_owned),
+                    price: json["price"].as_str().map(str::to_owned),
                 }))
             }
             RestCallResult::ApiError { code: -2013, .. } => Ok(None),
