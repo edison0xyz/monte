@@ -390,7 +390,7 @@ impl Session {
                     )));
                 }
                 if self.user_stream_connected_at.elapsed() >= self.rotate_after {
-                    self.rotate_user_stream().await?;
+                    self.rotate_user_stream(dead_man_tick).await?;
                 }
                 self.user_stream
                     .send(Message::Ping(Vec::new().into()))
@@ -669,6 +669,7 @@ impl Session {
             }
             Some("userStreamGap") => {
                 self.stream_gap_since.get_or_insert_with(Instant::now);
+                self.orders.mark_stream_gap();
                 eprintln!("Based: userStreamGap received; waiting for resync");
                 return Ok(());
             }
@@ -681,6 +682,7 @@ impl Session {
                         msg["r"].as_str()
                     )));
                 }
+                self.orders.clear_stream_gap();
                 return Ok(());
             }
             _ => {}
@@ -698,13 +700,31 @@ impl Session {
     /// Open a fresh user stream before the 24 h connection limit, then close
     /// and drain the rotated-out socket so buffered fills/updates sent during
     /// the handshake are never lost.
-    async fn rotate_user_stream(&mut self) -> Result<(), SessionEnd> {
+    async fn rotate_user_stream(
+        &mut self,
+        dead_man_tick: &mut tokio::time::Interval,
+    ) -> Result<(), SessionEnd> {
+        // Refresh the 30 s dead-man switch before blocking on rotation I/O so
+        // resting orders cannot be cancelled if handshake + drain takes >15 s.
+        if self.category == Category::Perp {
+            self.rest
+                .countdown_cancel_all(DEAD_MAN_HORIZON_MS)
+                .await
+                .map_err(|e| disconnected(format!("Based pre-rotation dead-man refresh failed: {e}")))?;
+        }
         if let Err(error) = self.rest.sync_server_time().await {
             eprintln!("Based rotate_user_stream sync_server_time failed: {error}");
         }
         let (new_ws, new_listen_key) = open_user_stream(&self.user_stream_url, &self.rest)
             .await
             .map_err(|e| disconnected(format!("Based planned rotation failed: {e}")))?;
+        if self.category == Category::Perp {
+            self.rest
+                .countdown_cancel_all(DEAD_MAN_HORIZON_MS)
+                .await
+                .map_err(|e| disconnected(format!("Based post-rotation dead-man refresh failed: {e}")))?;
+            dead_man_tick.reset();
+        }
         let old_ws = std::mem::replace(&mut self.user_stream, new_ws);
         self.listen_key = new_listen_key;
         self.user_stream_connected_at = Instant::now();

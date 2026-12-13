@@ -983,3 +983,182 @@ fn non_1008_http_503_is_ambiguous_and_cancel_all_only_covers_requested_ids() {
     assert_eq!(covered, vec![InternalOrderId::from("o1")]);
     assert!(uncovered.is_empty());
 }
+
+#[test]
+fn delayed_rest_submit_and_modify_replies_do_not_clobber_active_child() {
+    use super::orders::RestCallResult;
+    let mut orders = test_based_orders();
+    let p = InternalOrderId::from("p");
+    let c1 = InternalOrderId::from("c1");
+    let c2 = InternalOrderId::from("c2");
+
+    let sub = orders
+        .submit(&submit_req("p", Side::Buy, 48000.0, 0.002, true), 10)
+        .unwrap();
+    let cloid = sub
+        .params
+        .iter()
+        .find(|(k, _)| *k == "newClientOrderId")
+        .unwrap()
+        .1
+        .clone();
+
+    // WS NEW arrives before REST submit reply.
+    let _ = orders
+        .on_stream_event(
+            &json!({
+                "e": "ORDER_TRADE_UPDATE",
+                "E": 100,
+                "T": 100,
+                "o": {
+                    "s": "BTCUSDT", "c": cloid, "S": "BUY", "o": "LIMIT", "f": "GTX",
+                    "q": "0.002", "p": "48000", "x": "NEW", "X": "NEW", "i": 1000,
+                    "l": "0", "z": "0", "L": "0", "T": 100, "t": 0, "m": false
+                }
+            }),
+            11,
+        )
+        .unwrap();
+
+    // Chained replaces P -> C1 -> C2 confirmed via WS AMENDMENT before REST replies return.
+    let _ = orders
+        .replace(
+            &ReplaceOrderRequest {
+                cancel: cancel_req("p", Side::Buy),
+                submit: submit_req("c1", Side::Buy, 48001.0, 0.002, true),
+            },
+            12,
+        )
+        .unwrap();
+    let _ = orders
+        .on_stream_event(
+            &json!({
+                "e": "ORDER_TRADE_UPDATE",
+                "E": 101,
+                "T": 101,
+                "o": {
+                    "s": "BTCUSDT", "c": cloid, "S": "BUY", "o": "LIMIT", "f": "GTX",
+                    "q": "0.002", "p": "48001", "x": "AMENDMENT", "X": "NEW", "i": 1000,
+                    "l": "0", "z": "0", "L": "0", "T": 101, "t": 0, "m": false
+                }
+            }),
+            13,
+        )
+        .unwrap();
+
+    let _ = orders
+        .replace(
+            &ReplaceOrderRequest {
+                cancel: cancel_req("c1", Side::Buy),
+                submit: submit_req("c2", Side::Buy, 48002.0, 0.002, true),
+            },
+            14,
+        )
+        .unwrap();
+    let _ = orders
+        .on_stream_event(
+            &json!({
+                "e": "ORDER_TRADE_UPDATE",
+                "E": 102,
+                "T": 102,
+                "o": {
+                    "s": "BTCUSDT", "c": cloid, "S": "BUY", "o": "LIMIT", "f": "GTX",
+                    "q": "0.002", "p": "48002", "x": "AMENDMENT", "X": "NEW", "i": 1000,
+                    "l": "0", "z": "0", "L": "0", "T": 102, "t": 0, "m": false
+                }
+            }),
+            15,
+        )
+        .unwrap();
+
+    // Delayed REST submit(P) and modify(P->C1) replies must NOT overwrite by_cloid/by_oid.
+    let _ = orders
+        .on_submit_reply(&p, RestCallResult::Ok(json!({"orderId": 1000, "updateTime": 100})), 16)
+        .unwrap();
+    let _ = orders
+        .on_modify_reply(
+            &p,
+            &c1,
+            RestCallResult::Ok(json!({"orderId": 1000, "status": "NEW", "origQty": "0.002", "updateTime": 101})),
+            17,
+        )
+        .unwrap();
+    assert_eq!(orders.by_cloid.get(&cloid), Some(&c2));
+    assert_eq!(orders.by_oid.get(&1000), Some(&c2));
+
+    // Delayed Transport error on already-confirmed C1->C2 must NOT trigger recovery (OE-7).
+    let _ = orders
+        .on_modify_reply(&c1, &c2, RestCallResult::Transport("timeout".into()), 18)
+        .unwrap();
+    assert!(orders.take_needs_recovery().is_none());
+}
+
+#[test]
+fn stream_gap_clears_trade_watermark_and_replace_validates_tif_and_post_only() {
+    use super::orders::RestCallResult;
+    let mut orders = test_based_orders();
+    let p = InternalOrderId::from("p");
+    let _ = orders
+        .submit(&submit_req("p", Side::Buy, 48000.0, 0.002, true), 10)
+        .unwrap();
+    let _ = orders
+        .on_submit_reply(&p, RestCallResult::Ok(json!({"orderId": 10, "updateTime": 100})), 11)
+        .unwrap();
+
+    // OE-5: replace rejects post_only change and non-GTC time_in_force.
+    let err = orders
+        .replace(
+            &ReplaceOrderRequest {
+                cancel: cancel_req("p", Side::Buy),
+                submit: submit_req("c_bad_po", Side::Buy, 48001.0, 0.002, false),
+            },
+            12,
+        )
+        .unwrap_err();
+    assert!(err.iter().any(|e| matches!(e.event, OrderEvent::Rejected { reason: RejectReason::InvalidOrder(_), .. })));
+
+    let mut ioc_sub = submit_req("c_bad_ioc", Side::Buy, 48001.0, 0.002, true);
+    ioc_sub.time_in_force = TimeInForce::Ioc;
+    let err = orders
+        .replace(
+            &ReplaceOrderRequest {
+                cancel: cancel_req("p", Side::Buy),
+                submit: ioc_sub,
+            },
+            13,
+        )
+        .unwrap_err();
+    assert!(err.iter().any(|e| matches!(e.event, OrderEvent::Rejected { reason: RejectReason::InvalidOrder(_), .. })));
+
+    // OE-2: stream gap disables last_trade_id watermark until cleared.
+    orders.last_trade_id = Some(500);
+    assert_eq!(orders.last_trade_id(), Some(500));
+    orders.mark_stream_gap();
+    assert_eq!(orders.last_trade_id(), None);
+    orders.clear_stream_gap();
+    assert_eq!(orders.last_trade_id(), Some(500));
+
+    // OE-3: orphaned in-flight modify child whose parent went terminal is rejected with ReplacedOrderGone.
+    let _ = orders
+        .replace(
+            &ReplaceOrderRequest {
+                cancel: cancel_req("p", Side::Buy),
+                submit: submit_req("c_orphan", Side::Buy, 48001.0, 0.002, true),
+            },
+            14,
+        )
+        .unwrap();
+    orders.orders.get_mut(&p).unwrap().terminal = true;
+    assert!(orders.open_order_client_ids().is_empty());
+    let ev = orders.settle_orphaned_modify_children(15);
+    assert_eq!(ev.len(), 1);
+    assert!(matches!(
+        ev[0].event,
+        OrderEvent::Rejected {
+            ref internal_order_id,
+            reason: RejectReason::ReplacedOrderGone,
+            ..
+        } if internal_order_id == &InternalOrderId::from("c_orphan")
+    ));
+    assert!(!orders.has_open_orders());
+}

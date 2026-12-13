@@ -85,6 +85,11 @@ impl Session {
             self.reject_queued_commands()?;
             let now_ns = now_timestamp_ns();
 
+            let orphaned = self.orders.settle_orphaned_modify_children(now_ns);
+            if !orphaned.is_empty() {
+                self.output.emit_all(orphaned);
+            }
+
             let open = self.orders.open_order_client_ids();
             let mut queried = Vec::with_capacity(open.len());
             let mut all_queries_ok = true;
@@ -115,6 +120,7 @@ impl Session {
                 }
             }
 
+            let mut trades_ok = false;
             if all_queries_ok {
                 let from_id = self
                     .orders
@@ -129,6 +135,7 @@ impl Session {
                         if !events.is_empty() {
                             self.output.emit_all(events);
                         }
+                        trades_ok = true;
                     }
                     Err(error) => {
                         if Instant::now() >= settle_deadline {
@@ -140,12 +147,14 @@ impl Session {
                 }
             }
 
-            for (internal_id, status) in &queried {
-                let events = self
-                    .orders
-                    .settle_order(internal_id, status.as_ref(), now_ns);
-                if !events.is_empty() {
-                    self.output.emit_all(events);
+            if trades_ok {
+                for (internal_id, status) in &queried {
+                    let events = self
+                        .orders
+                        .settle_order(internal_id, status.as_ref(), now_ns);
+                    if !events.is_empty() {
+                        self.output.emit_all(events);
+                    }
                 }
             }
 
@@ -198,6 +207,7 @@ impl Session {
                         .await?;
                         continue;
                     }
+                    self.orders.clear_stream_gap();
                     eprintln!("Based: connection recovered");
                     return Ok(());
                 }

@@ -43,8 +43,17 @@ impl BasedOrders {
                 let stamp = Stamp::from_ms(venue_ms, now_ns);
                 if let Some(oid) = oid {
                     order.order_id = Some(oid);
-                    self.by_oid.insert(oid, internal_order_id.clone());
+                    let cloid = order.client_order_id.clone();
+                    if !order.terminal
+                        && self.by_cloid.get(&cloid) == Some(internal_order_id)
+                    {
+                        self.by_oid.insert(oid, internal_order_id.clone());
+                    }
                 }
+                let order = self
+                    .orders
+                    .get_mut(internal_order_id)
+                    .expect("checked above");
                 let mut events = Vec::new();
                 if !order.accepted && !order.terminal {
                     order.accepted = true;
@@ -303,9 +312,15 @@ impl BasedOrders {
                 Ok(events)
             }
             RestCallResult::Transport(err) => {
-                self.needs_recovery = Some(format!(
-                    "Based modify transport error for {parent_id}->{child_id}: {err}; reconciling"
-                ));
+                if self
+                    .orders
+                    .get(child_id)
+                    .is_some_and(|c| !c.accepted && !c.terminal)
+                {
+                    self.needs_recovery = Some(format!(
+                        "Based modify transport error for {parent_id}->{child_id}: {err}; reconciling"
+                    ));
+                }
                 Ok(Vec::new())
             }
         }

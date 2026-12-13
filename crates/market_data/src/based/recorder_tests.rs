@@ -212,3 +212,56 @@ async fn top_level_code_error_frame_with_id_bails() {
     app.close_writers().unwrap();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[tokio::test]
+async fn minute_image_and_non_market_trade_filtering_match_replay() {
+    let root = temp_dir("minute_image_and_trade_type");
+    let mut app = test_app(&root, BookStream::Diff);
+    let t0 = 1_793_585_071_730_000_000_i64;
+    let diff = r#"{"stream":"btcusdt@depth@0ms","data":{"e":"depthUpdate","E":1793585071720,"T":1793585071700,"s":"BTCUSDT","U":101,"u":102,"pu":100,"b":[["48500","1.5"]],"a":[["48550","2.0"]]}}"#;
+    app.handle_text(diff, t0).unwrap();
+    app.handle_depth_snapshot(SnapshotResult {
+        symbol: "BTCUSDT".into(),
+        snapshot: Ok(DepthSnapshot {
+            last_update_id: 101,
+            event_time_ms: Some(1_793_585_071_700),
+            transaction_time_ms: Some(1_793_585_071_700),
+            bids: vec![Level { price: 48500.0, size: 1.0 }],
+            asks: vec![Level { price: 48550.0, size: 2.0 }],
+        }),
+    })
+    .unwrap();
+
+    // Non-MARKET trade (e.g. INSURANCE_FUND) is archived with tradeType, and
+    // filtered out during replay just as on live.
+    let non_market_trade = r#"{"stream":"btcusdt@trade","data":{"e":"trade","E":1793585072000,"T":1793585072000,"s":"BTCUSDT","t":10,"p":"48525","q":"0.1","m":true,"X":"INSURANCE_FUND"}}"#;
+    app.handle_text(non_market_trade, t0 + 1_000_000).unwrap();
+    let market_trade = r#"{"stream":"btcusdt@trade","data":{"e":"trade","E":1793585073000,"T":1793585073000,"s":"BTCUSDT","t":11,"p":"48525","q":"0.2","m":false,"X":"MARKET"}}"#;
+    app.handle_text(market_trade, t0 + 2_000_000).unwrap();
+
+    // Advance past the next minute boundary after snapshot acceptance to trigger
+    // a periodic full book image.
+    let minute_later = crate::recorder_common::next_image_ns(now_timestamp_ns().unwrap());
+    app.write_due_images(minute_later).unwrap();
+    app.flush_live().unwrap();
+    app.close_writers().unwrap();
+
+    let files = avro_files(&root);
+    let instrument = InstrumentId::from("BASED.BTCUSDTP");
+    let mut updates = Vec::new();
+    for file in &files {
+        updates.extend(replay_based_archive_file(file, &instrument).unwrap());
+    }
+    let trades: Vec<_> = updates
+        .iter()
+        .filter(|u| matches!(u.payload, MarketDataUpdatePayload::PublicTrade(_)))
+        .collect();
+    assert_eq!(trades.len(), 1, "non-MARKET trade should be filtered out");
+    let snapshots: Vec<_> = updates
+        .iter()
+        .filter(|u| matches!(u.payload, MarketDataUpdatePayload::Snapshot(_)))
+        .collect();
+    assert_eq!(snapshots.len(), 2, "expected initial snapshot + minute image");
+
+    let _ = std::fs::remove_dir_all(&root);
+}

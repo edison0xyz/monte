@@ -138,6 +138,10 @@ pub(crate) struct BasedOrders {
     pub(crate) cum_filled_by_cloid: HashMap<String, u64>,
     /// Highest trade ID seen in this session, for `fromId` pagination on recovery.
     pub(crate) last_trade_id: Option<u64>,
+    /// Set on `userStreamGap` so recovery queries from `session_start_ms`
+    /// (`fromId = None`) instead of skipping trades dropped before a newer
+    /// trade arrived during the gap.
+    trade_watermark_dirty: bool,
     /// Expected position in steps (for Perp).
     pub(crate) expected_position_steps: i128,
     /// Starting base balance for Spot (in base units).
@@ -173,6 +177,7 @@ impl BasedOrders {
             seen_trades: HashSet::new(),
             cum_filled_by_cloid: HashMap::new(),
             last_trade_id: None,
+            trade_watermark_dirty: false,
             expected_position_steps: 0,
             spot_starting_base_balance: 0.0,
             spot_base_balance_delta: 0.0,
@@ -183,6 +188,14 @@ impl BasedOrders {
 
     pub(crate) fn take_needs_recovery(&mut self) -> Option<String> {
         self.needs_recovery.take()
+    }
+
+    pub(crate) fn mark_stream_gap(&mut self) {
+        self.trade_watermark_dirty = true;
+    }
+
+    pub(crate) fn clear_stream_gap(&mut self) {
+        self.trade_watermark_dirty = false;
     }
 
     pub(crate) fn set_starting_perp_position(&mut self, steps: i128) {
@@ -207,11 +220,48 @@ impl BasedOrders {
     }
 
     pub(crate) fn last_trade_id(&self) -> Option<u64> {
-        self.last_trade_id
+        (!self.trade_watermark_dirty).then_some(self.last_trade_id).flatten()
     }
 
     pub(crate) fn has_open_orders(&self) -> bool {
         self.orders.values().any(|order| !order.terminal)
+    }
+
+    /// Reject any unaccepted in-flight modify child whose parent already went
+    /// terminal (e.g. on WS before disconnect), clearing `parent.pending_replace`.
+    pub(crate) fn settle_orphaned_modify_children(&mut self, now_ns: Timestamp) -> Vec<VenueEvent> {
+        let orphaned: Vec<(InternalOrderId, InternalOrderId)> = self
+            .orders
+            .values()
+            .filter(|parent| parent.terminal)
+            .filter_map(|parent| {
+                let child_id = parent.pending_replace.as_ref()?;
+                let child = self.orders.get(child_id)?;
+                (!child.accepted
+                    && !child.terminal
+                    && child.client_order_id == parent.client_order_id)
+                    .then(|| (parent.internal_order_id.clone(), child_id.clone()))
+            })
+            .collect();
+        let mut events = Vec::new();
+        for (parent_id, child_id) in orphaned {
+            if let Some(parent) = self.orders.get_mut(&parent_id) {
+                parent.pending_replace = None;
+            }
+            if let Some(child) = self.orders.get_mut(&child_id)
+                && !child.terminal
+            {
+                child.placing = false;
+                child.terminal = true;
+                child.rejected = true;
+                events.push(local_reject(
+                    now_ns,
+                    &child_id,
+                    RejectReason::ReplacedOrderGone,
+                ));
+            }
+        }
+        events
     }
 
     pub(crate) fn open_order_client_ids(&self) -> Vec<(InternalOrderId, String, Option<u64>)> {
@@ -221,7 +271,6 @@ impl BasedOrders {
         let shadowed_children: HashSet<&InternalOrderId> = self
             .orders
             .values()
-            .filter(|order| !order.terminal)
             .filter_map(|parent| {
                 let child_id = parent.pending_replace.as_ref()?;
                 let child = self.orders.get(child_id)?;
@@ -519,6 +568,24 @@ impl BasedOrders {
                 RejectReason::InvalidOrder("Based modify requires limit order".to_owned()),
             ));
         }
+        if request.submit.time_in_force != TimeInForce::Gtc {
+            return Err(replace_local_reject(
+                now_ns,
+                parent_id,
+                child_id,
+                RejectReason::InvalidOrder(
+                    "Based modify cannot change time_in_force from GTC/GTX".to_owned(),
+                ),
+            ));
+        }
+        if request.submit.post_only != parent.post_only {
+            return Err(replace_local_reject(
+                now_ns,
+                parent_id,
+                child_id,
+                RejectReason::InvalidOrder("Based modify cannot change post_only".to_owned()),
+            ));
+        }
         let price = request.submit.price;
         let price_str = match self.units.format_price(price) {
             Ok(p) => p,
@@ -634,6 +701,17 @@ impl BasedOrders {
         stamp: Stamp,
     ) -> Vec<VenueEvent> {
         let mut events = Vec::new();
+        // If WS AMENDMENT (or a subsequent chained modify) already completed
+        // this transition, ignore the delayed REST reply so we never rewind
+        // `by_cloid` / `by_oid` back to a terminal ancestor.
+        if self
+            .orders
+            .get(parent_id)
+            .is_none_or(|parent| parent.pending_replace.as_ref() != Some(child_id))
+            || self.orders.get(child_id).is_some_and(|c| c.terminal)
+        {
+            return events;
+        }
         let cloid = match self.orders.get_mut(parent_id) {
             Some(parent) => {
                 let cloid = parent.client_order_id.clone();
