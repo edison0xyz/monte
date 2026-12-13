@@ -11,7 +11,7 @@ mod recovery;
 mod rest;
 
 use self::rest::Rest;
-use super::orders::{BasedOrders, RestCallResult};
+use super::orders::{BasedOrders, RestCallResult, UserStreamFrame, parse_user_frame};
 use super::signing::BasedSigner;
 use super::{Category, MarketDefinition};
 pub(crate) use crate::live_session::RecoveryLimits;
@@ -25,7 +25,6 @@ use crate::worker::{
 use futures_util::{SinkExt, StreamExt};
 use monte_core::{ActionLifecycleTimestamps, InstrumentId, InternalOrderId};
 use monte_execution::ExecutionError;
-use serde_json::Value;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -662,40 +661,41 @@ impl Session {
             return Ok(());
         };
         self.last_user_stream_frame = Instant::now();
-        let msg: Value = serde_json::from_str(&text)
+        let frame = parse_user_frame(&text)
             .map_err(|e| disconnected(format!("Based user stream invalid JSON: {e}")))?;
-        match msg["e"].as_str() {
-            Some("listenKeyExpired") => {
-                return Err(disconnected("Based listenKeyExpired".to_owned()));
+        match frame {
+            UserStreamFrame::ListenKeyExpired => {
+                Err(disconnected("Based listenKeyExpired".to_owned()))
             }
-            Some("userStreamGap") => {
+            UserStreamFrame::UserStreamGap => {
                 self.stream_gap_since.get_or_insert_with(Instant::now);
                 self.orders.mark_stream_gap();
                 eprintln!("Based: userStreamGap received; waiting for resync");
-                return Ok(());
+                Ok(())
             }
-            Some("userStreamResync") => {
+            UserStreamFrame::UserStreamResync { complete, reason } => {
                 self.stream_gap_since = None;
-                let complete = msg["c"].as_bool().unwrap_or(false);
                 if !complete {
                     return Err(disconnected(format!(
                         "Based incomplete userStreamResync (r={:?}); reconciling by REST",
-                        msg["r"].as_str()
+                        reason.as_deref()
                     )));
                 }
                 self.orders.clear_stream_gap();
-                return Ok(());
+                Ok(())
             }
-            _ => {}
+            UserStreamFrame::OrderUpdate(update) => {
+                let now_ns = now_timestamp_ns();
+                let events = self
+                    .orders
+                    .on_stream_update(update, now_ns)
+                    .map_err(fatal)?;
+                self.output.emit_all(events);
+                self.spawn_deferred_cancels();
+                Ok(())
+            }
+            UserStreamFrame::Other => Ok(()),
         }
-        let now_ns = now_timestamp_ns();
-        let events = self
-            .orders
-            .on_stream_event(&msg, now_ns)
-            .map_err(fatal)?;
-        self.output.emit_all(events);
-        self.spawn_deferred_cancels();
-        Ok(())
     }
 
     /// Open a fresh user stream before the 24 h connection limit, then close
@@ -756,19 +756,13 @@ impl Session {
                 Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Ok(()),
                 Some(Ok(_)) => continue,
             };
-            let Ok(msg) = serde_json::from_str::<Value>(&text) else {
+            let Ok(UserStreamFrame::OrderUpdate(update)) = parse_user_frame(&text) else {
                 continue;
             };
-            if matches!(
-                msg["e"].as_str(),
-                Some("listenKeyExpired" | "userStreamGap" | "userStreamResync")
-            ) {
-                continue;
-            }
             let now_ns = now_timestamp_ns();
             let events = self
                 .orders
-                .on_stream_event(&msg, now_ns)
+                .on_stream_update(update, now_ns)
                 .map_err(fatal)?;
             self.output.emit_all(events);
             self.spawn_deferred_cancels();

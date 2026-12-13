@@ -23,6 +23,7 @@ mod events;
 mod replies;
 mod settle;
 
+pub(crate) use events::{UserStreamFrame, parse_user_frame};
 pub(crate) use replies::RestCallResult;
 pub(crate) use settle::{RestOrderStatus, RestTrade};
 

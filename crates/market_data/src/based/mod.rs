@@ -26,7 +26,7 @@ use crate::recorder_websocket::{
     DEFAULT_SILENCE_LIMIT, connect_websocket, drain_ready_frames, skip_interval,
 };
 use crate::rotating_writer::{RotatingAvroWriter, RotatingWriterSpec};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use apache_avro::{Codec, Schema, types::Value};
 use dotenvy::dotenv;
 use futures_util::{Sink, SinkExt, StreamExt, future::try_join_all};
@@ -105,7 +105,14 @@ struct CategoryApp {
     publisher: BestEffortNatsPublisher,
     publisher_session_id: String,
     reported_unknown_fields: HashSet<String>,
+    /// Message counters used to sample `warn_unknown_fields` on high-rate
+    /// `@depth` and `@trade` streams (frame 1 and every `HIGH_RATE_AUDIT_EVERY`
+    /// frames to avoid a second JSON parse on every tick).
+    depth_frames: u64,
+    trade_frames: u64,
 }
+
+const HIGH_RATE_AUDIT_EVERY: u64 = 10_000;
 
 impl CategoryApp {
     fn from_config(config: Config, schema: &'static Schema) -> Result<Vec<Self>> {
@@ -180,6 +187,8 @@ impl CategoryApp {
                 min_event_timestamp_ns,
                 subscription_request_id: 0,
                 reported_unknown_fields: HashSet::new(),
+                depth_frames: 0,
+                trade_frames: 0,
                 publisher: publisher.clone(),
                 publisher_session_id: publisher_session_id.clone(),
             });
@@ -403,14 +412,22 @@ impl CategoryApp {
             }
             bail!("unexpected Based websocket message {text}");
         };
-        let stream = stream.to_ascii_lowercase();
-        if stream.contains("@depth") {
-            let result = self.handle_depth(stream, data.get(), received_timestamp_ns);
-            self.warn_unknown_fields("depth", data, DEPTH_FIELDS);
+        let Some((raw_symbol, channel)) = stream.split_once('@') else {
+            return Ok(());
+        };
+        if channel.len() >= 5 && channel[..5].eq_ignore_ascii_case("depth") {
+            let result = self.handle_depth(raw_symbol, data.get(), received_timestamp_ns);
+            self.depth_frames += 1;
+            if self.depth_frames == 1 || self.depth_frames.is_multiple_of(HIGH_RATE_AUDIT_EVERY) {
+                self.warn_unknown_fields("depth", data, DEPTH_FIELDS);
+            }
             result
-        } else if stream.contains("@trade") {
+        } else if channel.len() >= 5 && channel[..5].eq_ignore_ascii_case("trade") {
             let result = self.handle_trade(data.get(), received_timestamp_ns);
-            self.warn_unknown_fields("trade", data, TRADE_FIELDS);
+            self.trade_frames += 1;
+            if self.trade_frames == 1 || self.trade_frames.is_multiple_of(HIGH_RATE_AUDIT_EVERY) {
+                self.warn_unknown_fields("trade", data, TRADE_FIELDS);
+            }
             result
         } else {
             Ok(())
@@ -433,12 +450,15 @@ impl CategoryApp {
 
     fn handle_depth(
         &mut self,
-        stream: String,
+        raw_symbol: &str,
         data: &str,
         received_timestamp_ns: i64,
     ) -> Result<()> {
-        let symbol = stream_symbol(&stream)?;
-        let data: WsDepth =
+        if raw_symbol.is_empty() {
+            bail!("Based stream missing symbol");
+        }
+        let symbol = normalize_symbol(raw_symbol);
+        let data: WsDepth<'_> =
             serde_json::from_str(data).context("failed to decode Based depth message")?;
         if self.book_stream == BookStream::Diff {
             return self.handle_depth_diff(symbol, data, received_timestamp_ns);
@@ -475,7 +495,7 @@ impl CategoryApp {
     }
 
     fn handle_trade(&mut self, data: &str, received_timestamp_ns: i64) -> Result<()> {
-        let trade: WsTrade =
+        let trade: WsTrade<'_> =
             serde_json::from_str(data).context("failed to decode Based trade message")?;
         let symbol = normalize_symbol(&trade.symbol);
         let Some(market) = self.markets.get_mut(&symbol) else {
@@ -504,7 +524,7 @@ impl CategoryApp {
                 trade_id: trade.trade_id.to_string(),
                 extra: BasedTradeExtra {
                     buyer_is_maker: trade.buyer_is_maker,
-                    trade_type: trade.trade_type,
+                    trade_type: trade.trade_type.map(|t| t.0.into_owned()),
                 },
             },
         })
@@ -664,23 +684,23 @@ struct WsDepth<'a> {
 }
 
 #[derive(Deserialize)]
-struct WsTrade {
-    #[serde(rename = "s")]
-    symbol: String,
+struct WsTrade<'a> {
+    #[serde(rename = "s", borrow)]
+    symbol: WsStr<'a>,
     #[serde(rename = "E", default)]
     event_time_ms: Option<i64>,
     #[serde(rename = "t")]
     trade_id: i64,
-    #[serde(rename = "p")]
-    price: String,
-    #[serde(rename = "q")]
-    quantity: String,
+    #[serde(rename = "p", borrow)]
+    price: WsStr<'a>,
+    #[serde(rename = "q", borrow)]
+    quantity: WsStr<'a>,
     #[serde(rename = "T")]
     trade_time_ms: i64,
     #[serde(rename = "m")]
     buyer_is_maker: bool,
-    #[serde(rename = "X", default)]
-    trade_type: Option<String>,
+    #[serde(rename = "X", default, borrow)]
+    trade_type: Option<WsStr<'a>>,
 }
 
 fn new_background(
@@ -758,13 +778,4 @@ fn unknown_fields(data: &RawValue, known: &[&str]) -> Vec<String> {
     serde_json::Deserializer::from_str(data.get())
         .deserialize_map(UnknownKeys(known))
         .unwrap_or_default()
-}
-
-fn stream_symbol(stream: &str) -> Result<String> {
-    let raw = stream
-        .split('@')
-        .next()
-        .filter(|symbol| !symbol.is_empty())
-        .ok_or_else(|| anyhow!("Based stream missing symbol: {stream}"))?;
-    Ok(normalize_symbol(raw))
 }
