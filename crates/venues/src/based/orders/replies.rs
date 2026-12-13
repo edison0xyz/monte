@@ -182,8 +182,13 @@ impl BasedOrders {
                     order.cancel_early = false;
                     return Ok(Vec::new());
                 }
+                if code == -2011 && order.cancel_all_followup {
+                    order.cancel_all_followup = false;
+                    return Ok(Vec::new());
+                }
                 order.cancel = CancelState::None;
                 order.cancel_early = false;
+                order.cancel_all_followup = false;
                 Ok(vec![VenueEvent::local(OrderEvent::CancelRejected {
                     timestamp: now_ns,
                     internal_order_id: internal_order_id.clone(),
@@ -335,7 +340,19 @@ impl BasedOrders {
         match result {
             RestCallResult::Ok(_) => {
                 // Individual `ORDER_TRADE_UPDATE` `CANCELED` events close each
-                // order on the User Data Stream.
+                // resting order on the User Data Stream. Any order whose `POST`
+                // was still in flight when `CancelAll` was prepared gets a
+                // targeted follow-up cancel once placement settles.
+                for id in internal_order_ids {
+                    if let Some(order) = self.orders.get_mut(id)
+                        && !order.terminal
+                        && order.cancel_early
+                    {
+                        order.cancel = CancelState::Deferred;
+                        order.cancel_early = false;
+                        order.cancel_all_followup = true;
+                    }
+                }
                 Ok(Vec::new())
             }
             RestCallResult::ApiError { status, code, msg } => {
@@ -345,6 +362,16 @@ impl BasedOrders {
                     )));
                 }
                 if code == -2011 {
+                    for id in internal_order_ids {
+                        if let Some(order) = self.orders.get_mut(id)
+                            && !order.terminal
+                            && order.cancel_early
+                        {
+                            order.cancel = CancelState::Deferred;
+                            order.cancel_early = false;
+                            order.cancel_all_followup = true;
+                        }
+                    }
                     return Ok(Vec::new());
                 }
                 if is_ambiguous_reply(status, code) {
@@ -361,6 +388,8 @@ impl BasedOrders {
                         && !order.terminal
                     {
                         order.cancel = CancelState::None;
+                        order.cancel_early = false;
+                        order.cancel_all_followup = false;
                         events.push(VenueEvent::local(OrderEvent::CancelRejected {
                             timestamp: now_ns,
                             internal_order_id: id.clone(),

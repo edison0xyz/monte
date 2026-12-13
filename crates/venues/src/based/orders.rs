@@ -80,6 +80,11 @@ pub(crate) struct Order {
     pub(crate) accepted: bool,
     pub(crate) cancel: CancelState,
     pub(crate) cancel_early: bool,
+    /// True when the targeted follow-up cancel was triggered after a successful
+    /// `CancelAll` that raced with an in-flight `Submit`; a `-2011` on that
+    /// follow-up means `CancelAll` already cancelled the order and WS `CANCELED`
+    /// is still in flight.
+    pub(crate) cancel_all_followup: bool,
     pub(crate) pending_replace: Option<InternalOrderId>,
     pub(crate) filled_steps: u64,
     pub(crate) ending: Option<Ending>,
@@ -415,6 +420,7 @@ impl BasedOrders {
                 accepted: false,
                 cancel: CancelState::None,
                 cancel_early: false,
+                cancel_all_followup: false,
                 pending_replace: None,
                 filled_steps: 0,
                 ending: None,
@@ -631,6 +637,7 @@ impl BasedOrders {
                 accepted: false,
                 cancel: CancelState::None,
                 cancel_early: false,
+                cancel_all_followup: false,
                 pending_replace: None,
                 filled_steps: 0,
                 ending: None,
@@ -661,9 +668,11 @@ impl BasedOrders {
     /// - Non-requested open orders stay `CancelState::None` so if Based cancels them
     ///   as collateral they emit `OrderEvent::Expired` (valid from `Resting` /
     ///   `PendingSubmit`) rather than `CancelAccepted` (`InvalidTransition`).
-    /// - Requested orders whose `POST` placement is still in flight are marked
-    ///   `CancelState::Deferred` so a targeted `DELETE /fapi/v1/order` follows up
-    ///   once placement settles if `DELETE /fapi/v1/allOpenOrders` raced ahead.
+    /// - Requested orders whose `POST` placement is still in flight are flagged
+    ///   `cancel_early = true` (staying `CancelState::Sent` while `allOpenOrders`
+    ///   is in flight so no competing targeted cancel can race with it); once
+    ///   `on_cancel_all_reply` succeeds, still-open early orders transition to
+    ///   `CancelState::Deferred` for a targeted `DELETE /fapi/v1/order` follow-up.
     pub(crate) fn prepare_cancel_all(
         &mut self,
         requests: &[CancelOrderRequest],
@@ -675,11 +684,8 @@ impl BasedOrders {
                 && !order.terminal
             {
                 if order.cancel == CancelState::None {
-                    order.cancel = if order.placing && !order.accepted {
-                        CancelState::Deferred
-                    } else {
-                        CancelState::Sent
-                    };
+                    order.cancel = CancelState::Sent;
+                    order.cancel_early = order.placing && !order.accepted;
                 }
                 covered.push(req.internal_order_id.clone());
             } else {

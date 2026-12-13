@@ -1344,7 +1344,9 @@ fn cancel_all_emits_expired_for_unrequested_and_defers_for_inflight_submit() {
     )));
 
     // OE-C: CancelAll returns 200 OK before POST completes; once POST returns NEW,
-    // drain_deferred_cancels produces a targeted cancel for O_inflight.
+    // drain_deferred_cancels produces a targeted cancel for O_inflight, and a
+    // -2011 on that follow-up (if allOpenOrders already cancelled it) does not
+    // emit CancelRejected so the subsequent WS CANCELED emits CancelAccepted.
     let _ = orders
         .on_cancel_all_reply(&covered, RestCallResult::Ok(json!({"code": 200})), 14)
         .unwrap();
@@ -1359,5 +1361,89 @@ fn cancel_all_emits_expired_for_unrequested_and_defers_for_inflight_submit() {
     let deferred = orders.drain_deferred_cancels();
     assert_eq!(deferred.len(), 1);
     assert_eq!(deferred[0].internal_order_id, o_inflight);
+    let cloid_inflight = deferred[0]
+        .params
+        .iter()
+        .find(|(k, _)| *k == "origClientOrderId")
+        .unwrap()
+        .1
+        .clone();
+    let ev = orders
+        .on_cancel_reply(
+            &o_inflight,
+            RestCallResult::ApiError {
+                status: Some(400),
+                code: -2011,
+                msg: "Unknown order sent.".into(),
+            },
+            16,
+        )
+        .unwrap();
+    assert!(ev.is_empty(), "-2011 on CancelAll follow-up must wait for WS CANCELED");
+    let ev = orders
+        .on_stream_event(
+            &json!({
+                "e": "ORDER_TRADE_UPDATE",
+                "E": 260,
+                "o": {
+                    "s": "BTCUSDT",
+                    "c": cloid_inflight,
+                    "i": 2002,
+                    "x": "CANCELED",
+                    "X": "CANCELED",
+                    "p": "48001",
+                    "q": "0.00200",
+                    "l": "0",
+                    "L": "0",
+                    "z": "0",
+                    "n": "0",
+                    "N": "USDT",
+                    "m": false,
+                    "t": -1,
+                    "T": 260
+                }
+            }),
+            17,
+        )
+        .unwrap();
+    assert!(ev.iter().any(|e| matches!(
+        e.event,
+        OrderEvent::CancelAccepted { ref internal_order_id, .. } if internal_order_id == &o_inflight
+    )));
+
+    // No deferred cancel fires while CancelAll is still in flight even if POST
+    // returns first, so a non-ambiguous CancelAll error emits CancelRejected cleanly.
+    let o_err = InternalOrderId::from("o_err");
+    let _ = orders
+        .submit(&submit_req("o_err", Side::Buy, 48002.0, 0.002, true), 20)
+        .unwrap();
+    let (covered_err, _) = orders.prepare_cancel_all(&[cancel_req("o_err", Side::Buy)]);
+    let _ = orders
+        .on_submit_reply(
+            &o_err,
+            RestCallResult::Ok(json!({ "orderId": 2003, "status": "NEW", "updateTime": 300 })),
+            21,
+        )
+        .unwrap();
+    assert!(
+        orders.drain_deferred_cancels().is_empty(),
+        "must not spawn competing DELETE /fapi/v1/order while allOpenOrders is in flight"
+    );
+    let ev = orders
+        .on_cancel_all_reply(
+            &covered_err,
+            RestCallResult::ApiError {
+                status: Some(429),
+                code: -1003,
+                msg: "Too many requests".into(),
+            },
+            22,
+        )
+        .unwrap();
+    assert!(ev.iter().any(|e| matches!(
+        e.event,
+        OrderEvent::CancelRejected { ref internal_order_id, .. } if internal_order_id == &o_err
+    )));
+    assert!(orders.drain_deferred_cancels().is_empty());
 }
 
